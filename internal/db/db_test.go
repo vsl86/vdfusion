@@ -397,6 +397,51 @@ func TestNeuralModelTrackingAndClear(t *testing.T) {
 	}
 }
 
+func TestSideBySideMultiModelEmbeddings(t *testing.T) {
+	d := openTestDB(t)
+
+	clipVec := make([]float32, 512)
+	clipVec[0] = 0.9
+	dinoVec := make([]float32, 384)
+	dinoVec[0] = 0.7
+
+	// Store CLIP embedding under default model
+	if err := d.UpsertFileWithNeural("/dual.mp4", 100, 1, 10, 1920, 1080, []uint64{0xABCD}, "h264", 0, 0, nil, neural.PackEmbeddings([][]float32{clipVec})); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch active model to DINOv2 and store DINOv2 embedding for the same file
+	if err := d.SetNeuralModel(neural.ModelDINOv2Small); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateNeuralEmbeddings("/dual.mp4", neural.PackEmbeddings([][]float32{dinoVec})); err != nil {
+		t.Fatal(err)
+	}
+
+	counts, err := d.GetNeuralEmbeddingCountsByModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts[neural.ModelCLIPViTB32] != 1 || counts[neural.ModelDINOv2Small] != 1 {
+		t.Fatalf("expected 1 embedding per model, got %+v", counts)
+	}
+
+	// Reading under DINOv2 returns 384-d
+	gotDino, err := d.GetNeuralEmbeddingsByPath("/dual.mp4")
+	if err != nil || len(gotDino) != 1 || len(gotDino[0]) != 384 {
+		t.Fatalf("expected 384-d DINOv2 embedding, got len=%d (err=%v)", len(gotDino), err)
+	}
+
+	// Switching back to CLIP returns 512-d without re-scanning
+	if err := d.SetNeuralModel(neural.ModelCLIPViTB32); err != nil {
+		t.Fatal(err)
+	}
+	gotClip, err := d.GetNeuralEmbeddingsByPath("/dual.mp4")
+	if err != nil || len(gotClip) != 1 || len(gotClip[0]) != 512 {
+		t.Fatalf("expected 512-d CLIP embedding, got len=%d (err=%v)", len(gotClip), err)
+	}
+}
+
 func TestGetStatsMaxThumbnails(t *testing.T) {
 	d := openTestDB(t)
 

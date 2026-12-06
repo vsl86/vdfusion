@@ -283,6 +283,9 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		s.jsonError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if s.db != nil && newSettings.NeuralModel != "" && s.db.GetNeuralModel() != newSettings.NeuralModel {
+		_ = s.db.SetNeuralModel(newSettings.NeuralModel)
+	}
 
 	// Re-wire neural client when settings change
 	log.Printf("handlePutSettings: cfg.NeuralBackendEnabled=%v, cfg.NeuralBackendURL=%q", newSettings.NeuralBackendEnabled, newSettings.NeuralBackendURL)
@@ -807,23 +810,26 @@ func (s *Server) handleGetLocalNeuralStatus(w http.ResponseWriter, r *http.Reque
 	}
 	dbModel := neural.DefaultModelID
 	dbCount := 0
+	var dbCounts map[string]int
 	if s.db != nil {
 		dbModel = s.db.GetNeuralModel()
-		dbCount, _ = s.db.GetNeuralEmbeddingCount()
+		dbCounts, _ = s.db.GetNeuralEmbeddingCountsByModel()
+		dbCount = dbCounts[activeModel]
 	}
 	status := map[string]any{
-		"supported":          supported,
-		"model_downloaded":   neural.IsModelDownloadedFor(activeModel),
-		"model_path":         neural.GetModelPathFor(activeModel),
-		"server_running":     neural.IsServerRunning(),
-		"server_addr":        neural.GetServerAddr(),
-		"local_ips":          neural.GetLocalIPs(),
-		"download_progress":  neural.GetDownloadProgress(),
-		"models":             neural.ListModelSpecs(),
-		"downloaded_models":  downloadedMap,
-		"active_model":       activeModel,
-		"db_neural_model":    dbModel,
-		"db_embedding_count": dbCount,
+		"supported":           supported,
+		"model_downloaded":    neural.IsModelDownloadedFor(activeModel),
+		"model_path":          neural.GetModelPathFor(activeModel),
+		"server_running":      neural.IsServerRunning(),
+		"server_addr":         neural.GetServerAddr(),
+		"local_ips":           neural.GetLocalIPs(),
+		"download_progress":   neural.GetDownloadProgress(),
+		"models":              neural.ListModelSpecs(),
+		"downloaded_models":   downloadedMap,
+		"active_model":        activeModel,
+		"db_neural_model":     dbModel,
+		"db_embedding_count":  dbCount,
+		"db_embedding_counts": dbCounts,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(status)
@@ -870,6 +876,8 @@ func (s *Server) handleSwitchNeuralModel(w http.ResponseWriter, r *http.Request)
 			s.jsonError(w, fmt.Sprintf("failed to clear neural embeddings: %v", err), http.StatusInternalServerError)
 			return
 		}
+	}
+	if s.db != nil {
 		if err := s.db.SetNeuralModel(spec.ID); err != nil {
 			s.jsonError(w, fmt.Sprintf("failed to update db neural model: %v", err), http.StatusInternalServerError)
 			return

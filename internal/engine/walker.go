@@ -69,13 +69,8 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 		if targetModel == "" {
 			targetModel = neural.DefaultModelID
 		}
-		dbModel := w.db.GetNeuralModel()
-		if dbModel != targetModel {
-			if cnt, err := w.db.GetNeuralEmbeddingCount(); err == nil && cnt == 0 {
-				_ = w.db.SetNeuralModel(targetModel)
-			} else {
-				log.Printf("Walker: WARNING — DB neural model (%s) differs from configured model (%s); clear cached embeddings in Settings to avoid mixing dimensions", dbModel, targetModel)
-			}
+		if w.db.GetNeuralModel() != targetModel {
+			_ = w.db.SetNeuralModel(targetModel)
 		}
 	}
 

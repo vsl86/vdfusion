@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"vdfusion/internal/neural"
@@ -58,8 +59,10 @@ type IgnoredGroup struct {
 }
 
 type Database struct {
-	conn *sql.DB
-	path string
+	conn        *sql.DB
+	path        string
+	modelMu     sync.RWMutex
+	activeModel string
 }
 
 func New(path string) (*Database, error) {
@@ -344,6 +347,28 @@ func datasetIDForFile(fileID int64) string {
 	return strconv.FormatInt(fileID, 10)
 }
 
+func datasetIDForFileModel(fileID int64, modelID string) string {
+	if modelID == "" || modelID == neural.DefaultModelID {
+		return strconv.FormatInt(fileID, 10)
+	}
+	return modelID + ":" + strconv.FormatInt(fileID, 10)
+}
+
+func parseFileIDFromDatasetID(datasetID string) (int64, bool) {
+	if idx := strings.IndexByte(datasetID, ':'); idx >= 0 {
+		datasetID = datasetID[idx+1:]
+	}
+	id, err := strconv.ParseInt(datasetID, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return id, true
+}
+
+func (d *Database) datasetID(fileID int64) string {
+	return datasetIDForFileModel(fileID, d.GetNeuralModel())
+}
+
 func ComputeCentroid(vecs [][]float32) []float32 {
 	if len(vecs) == 0 {
 		return nil
@@ -460,7 +485,7 @@ func (d *Database) storeNeuralEmbeddingsByID(fileID int64, packed []byte) error 
 	if len(vecs) == 0 {
 		return nil
 	}
-	datasetID := datasetIDForFile(fileID)
+	datasetID := d.datasetID(fileID)
 
 	tx, err := d.conn.Begin()
 	if err != nil {
@@ -507,14 +532,18 @@ func (d *Database) storeNeuralEmbeddingsByID(fileID int64, packed []byte) error 
 	return tx.Commit()
 }
 
-// deleteNeuralEmbeddingsByID removes all frame embeddings and centroid for a file.
+// deleteNeuralEmbeddingsByID removes all frame embeddings and centroid for a file across all models.
 func (d *Database) deleteNeuralEmbeddingsByID(fileID int64) error {
-	datasetID := datasetIDForFile(fileID)
-	if _, err := d.conn.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = ?", embeddingsShadowTable), datasetID); err != nil {
-		return err
+	for _, spec := range neural.ListModelSpecs() {
+		datasetID := datasetIDForFileModel(fileID, spec.ID)
+		if _, err := d.conn.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = ?", embeddingsShadowTable), datasetID); err != nil {
+			return err
+		}
+		if _, err := d.conn.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = 'centroids' AND id = ?", centroidShadowTable), datasetID); err != nil {
+			return err
+		}
 	}
-	_, err := d.conn.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = 'centroids' AND id = ?", centroidShadowTable), datasetID)
-	return err
+	return nil
 }
 
 func (d *Database) LoadNeuralEmbeddingsForFileIDs(ids []int64) (map[int64][][]float32, error) {
@@ -535,7 +564,7 @@ func (d *Database) LoadNeuralEmbeddingsForFileIDs(ids []int64) (map[int64][][]fl
 		args := make([]any, len(chunk))
 		for j, id := range chunk {
 			placeholders[j] = "?"
-			args[j] = datasetIDForFile(id)
+			args[j] = d.datasetID(id)
 		}
 
 		query := fmt.Sprintf(
@@ -555,8 +584,8 @@ func (d *Database) LoadNeuralEmbeddingsForFileIDs(ids []int64) (map[int64][][]fl
 				rows.Close()
 				return nil, err
 			}
-			fileID, err := strconv.ParseInt(datasetID, 10, 64)
-			if err != nil {
+			fileID, ok := parseFileIDFromDatasetID(datasetID)
+			if !ok {
 				continue
 			}
 			v, err := vector.DecodeEmbedding(blob)
@@ -604,7 +633,7 @@ func (d *Database) GetAllCentroids() (map[int64][]float32, error) {
 }
 
 func (d *Database) loadNeuralEmbeddingsByID(fileID int64) ([][]float32, error) {
-	datasetID := datasetIDForFile(fileID)
+	datasetID := d.datasetID(fileID)
 	rows, err := d.conn.Query(
 		fmt.Sprintf("SELECT embedding FROM %s WHERE dataset_id = ? ORDER BY id", embeddingsShadowTable),
 		datasetID,
@@ -641,15 +670,25 @@ func (d *Database) loadNeuralEmbeddingsByID(fileID int64) ([][]float32, error) {
 // args are the corresponding bind values.
 func (d *Database) loadNeuralEmbeddingsByFileCondition(cond string, args []any) (map[int64][][]float32, error) {
 	out := make(map[int64][][]float32)
+	modelID := d.GetNeuralModel()
+	var joinExpr string
+	var queryArgs []any
+	if modelID == "" || modelID == neural.DefaultModelID {
+		joinExpr = "e.dataset_id = CAST(f.id AS TEXT)"
+		queryArgs = args
+	} else {
+		joinExpr = "e.dataset_id = (? || ':' || CAST(f.id AS TEXT))"
+		queryArgs = append([]any{modelID}, args...)
+	}
 	query := fmt.Sprintf(`
 SELECT e.dataset_id, e.embedding
 FROM files f
-INNER JOIN %s e ON e.dataset_id = CAST(f.id AS TEXT)
+INNER JOIN %s e ON %s
 WHERE %s
 ORDER BY f.id, e.id`,
-		embeddingsShadowTable, cond,
+		embeddingsShadowTable, joinExpr, cond,
 	)
-	rows, err := d.conn.Query(query, args...)
+	rows, err := d.conn.Query(query, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -661,8 +700,8 @@ ORDER BY f.id, e.id`,
 		if err := rows.Scan(&datasetID, &blob); err != nil {
 			return nil, err
 		}
-		fileID, err := strconv.ParseInt(datasetID, 10, 64)
-		if err != nil {
+		fileID, ok := parseFileIDFromDatasetID(datasetID)
+		if !ok {
 			continue
 		}
 		v, err := vector.DecodeEmbedding(blob)
@@ -688,7 +727,7 @@ func (d *Database) GetNeuralEmbeddingsByID(fileID int64) ([][]float32, error) {
 
 func (d *Database) HasNeuralEmbeddingsByID(fileID int64) (bool, error) {
 	var exists int
-	datasetID := datasetIDForFile(fileID)
+	datasetID := d.datasetID(fileID)
 	err := d.conn.QueryRow(
 		fmt.Sprintf("SELECT 1 FROM %s WHERE dataset_id = ? LIMIT 1", embeddingsShadowTable),
 		datasetID,
@@ -730,13 +769,24 @@ func (d *Database) GetInstanceID() string {
 	return id
 }
 
-// GetNeuralModel returns the neural model ID associated with cached embeddings in this DB.
+// GetNeuralModel returns the active neural model ID for this DB.
 // Existing databases without this key default to neural.DefaultModelID ("clip-vit-b32").
 func (d *Database) GetNeuralModel() string {
+	d.modelMu.RLock()
+	if d.activeModel != "" {
+		m := d.activeModel
+		d.modelMu.RUnlock()
+		return m
+	}
+	d.modelMu.RUnlock()
+
 	m, err := d.GetMeta("active_neural_model")
 	if err != nil || m == "" {
-		return neural.DefaultModelID
+		m = neural.DefaultModelID
 	}
+	d.modelMu.Lock()
+	d.activeModel = m
+	d.modelMu.Unlock()
 	return m
 }
 
@@ -745,17 +795,41 @@ func (d *Database) SetNeuralModel(modelID string) error {
 	if modelID == "" {
 		modelID = neural.DefaultModelID
 	}
-	return d.SetMeta("active_neural_model", modelID)
+	if err := d.SetMeta("active_neural_model", modelID); err != nil {
+		return err
+	}
+	d.modelMu.Lock()
+	d.activeModel = modelID
+	d.modelMu.Unlock()
+	return nil
 }
 
-// GetNeuralEmbeddingCount returns the number of distinct files that currently have cached neural embeddings.
+// GetNeuralEmbeddingCount returns the number of distinct files that currently have cached neural embeddings for the active model.
 func (d *Database) GetNeuralEmbeddingCount() (int, error) {
-	var count int
-	err := d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s", embeddingsShadowTable)).Scan(&count)
+	counts, err := d.GetNeuralEmbeddingCountsByModel()
 	if err != nil {
 		return 0, err
 	}
-	return count, nil
+	return counts[d.GetNeuralModel()], nil
+}
+
+// GetNeuralEmbeddingCountsByModel returns the number of distinct files with cached embeddings per model ID.
+func (d *Database) GetNeuralEmbeddingCountsByModel() (map[string]int, error) {
+	res := make(map[string]int)
+	for _, spec := range neural.ListModelSpecs() {
+		var count int
+		var err error
+		if spec.ID == neural.DefaultModelID {
+			err = d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s WHERE dataset_id NOT LIKE '%%:%%'", embeddingsShadowTable)).Scan(&count)
+		} else {
+			err = d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s WHERE dataset_id LIKE ?", embeddingsShadowTable), spec.ID+":%").Scan(&count)
+		}
+		if err != nil {
+			return nil, err
+		}
+		res[spec.ID] = count
+	}
+	return res, nil
 }
 
 // ClearNeuralEmbeddings removes all cached neural embeddings and centroids while preserving
@@ -1105,8 +1179,10 @@ func (d *Database) DeleteFiles(paths []string) (int64, error) {
 			if err != nil {
 				continue
 			}
-			if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = ?", embeddingsShadowTable), datasetIDForFile(fileID)); err != nil {
-				return err
+			for _, spec := range neural.ListModelSpecs() {
+				if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = ?", embeddingsShadowTable), datasetIDForFileModel(fileID, spec.ID)); err != nil {
+					return err
+				}
 			}
 			res, err := tx.Exec("DELETE FROM files WHERE id = ?", fileID)
 			if err != nil {

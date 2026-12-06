@@ -248,23 +248,16 @@
             </template>
           </small>
 
-          <!-- DB Model Mismatch Banner + One-Click Switch -->
-          <div v-if="hasModelDbMismatch" class="impact-preview warning" style="margin-top: 10px; align-items: flex-start;">
-            <span class="impact-icon">🔄</span>
+          <!-- Per-Model Cached Embeddings Info (Side-by-Side Storage) -->
+          <div class="impact-preview" style="margin-top: 10px; align-items: flex-start;">
+            <span class="impact-icon">💾</span>
             <div class="impact-content" style="flex: 1;">
-              <strong>Model Switch Detected ({{ localNeuralStatus.db_embedding_count }} cached embeddings from {{ localNeuralStatus.db_neural_model }})</strong>
-              <p style="margin: 4px 0 8px 0;">
-                {{ localNeuralStatus.db_neural_model }} and {{ settings.neural_model }} produce incompatible vector dimensions. File records, durations, pHashes, and ignored groups are preserved.
+              <strong>Side-by-Side Embedding Cache</strong>
+              <p style="margin: 4px 0 0 0;">
+                CLIP ViT-B/32: <strong>{{ modelCacheCounts['clip-vit-b32'] ?? 0 }}</strong> files ·
+                DINOv2-Small: <strong>{{ modelCacheCounts['dinov2-vits14'] ?? 0 }}</strong> files.
+                Both models are stored separately in your database so you can switch and compare results without re-scanning.
               </p>
-              <label class="filter-check" style="margin-bottom: 8px;">
-                <input type="checkbox" v-model="clearEmbeddingsOnSwitch" />
-                Clear cached neural embeddings when switching (recommended)
-              </label>
-              <div>
-                <button class="action-btn primary" style="padding: 5px 14px; font-size: 0.82rem;" @click="switchModelNow" :disabled="modelSwitching">
-                  {{ modelSwitching ? 'Switching...' : (clearEmbeddingsOnSwitch ? 'Clear Cached Embeddings & Switch' : 'Switch Model') }}
-                </button>
-              </div>
             </div>
           </div>
         </div>
@@ -555,7 +548,7 @@ const downloadingModel = ref(false)
 const downloadProgress = ref({ percent: 0, status: '' })
 const copiedUrl = ref('')
 const modelSwitching = ref(false)
-const clearEmbeddingsOnSwitch = ref(true)
+const clearEmbeddingsOnSwitch = ref(false)
 
 const fallbackModels = {
   'clip-vit-b32': { id: 'clip-vit-b32', name: 'CLIP ViT-B/32', approx_size_mb: 155 },
@@ -578,11 +571,7 @@ const selectedModelDownloaded = computed(() => {
   return !!localNeuralStatus.value.model_downloaded
 })
 
-const hasModelDbMismatch = computed(() => {
-  const cnt = localNeuralStatus.value.db_embedding_count || 0
-  const dbModel = localNeuralStatus.value.db_neural_model || 'clip-vit-b32'
-  return cnt > 0 && dbModel !== selectedModelId.value
-})
+const modelCacheCounts = computed(() => localNeuralStatus.value.db_embedding_counts || {})
 
 const switchModelNow = async () => {
   modelSwitching.value = true
