@@ -191,6 +191,11 @@ func (a *App) syncNeuralBackend(cfg config.Settings) {
 		if targetURL != "" {
 			log.Printf("syncNeuralBackend: creating neural client for %q", targetURL)
 			client := neural.NewClient(targetURL)
+			if !cfg.LocalNeuralEngine && !cfg.LocalNeuralLANServer && modelID != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				_, _ = client.SwitchModel(ctx, modelID)
+				cancel()
+			}
 			a.scanner.SetNeuralClient(client)
 			return
 		}

@@ -287,7 +287,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	// Re-wire neural client when settings change
 	log.Printf("handlePutSettings: cfg.NeuralBackendEnabled=%v, cfg.NeuralBackendURL=%q", newSettings.NeuralBackendEnabled, newSettings.NeuralBackendURL)
 	targetURL := newSettings.NeuralBackendURL
-	if newSettings.LocalNeuralEngine && (goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64") {
+	if (newSettings.LocalNeuralEngine || newSettings.LocalNeuralLANServer) && (goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64") {
 		port := newSettings.LocalNeuralPort
 		if port <= 0 {
 			port = 8765
@@ -296,16 +296,25 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if modelID == "" {
 			modelID = neural.DefaultModelID
 		}
-		targetURL = fmt.Sprintf("http://127.0.0.1:%d", port)
-		if newSettings.LocalNeuralLANServer {
-			_ = neural.StartServerForModel(fmt.Sprintf("0.0.0.0:%d", port), modelID)
-		} else {
-			_ = neural.StartServerForModel(fmt.Sprintf("127.0.0.1:%d", port), modelID)
+		if newSettings.LocalNeuralEngine {
+			targetURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+		}
+		if neural.IsModelDownloadedFor(modelID) {
+			if newSettings.LocalNeuralLANServer {
+				_ = neural.StartServerForModel(fmt.Sprintf("0.0.0.0:%d", port), modelID)
+			} else {
+				_ = neural.StartServerForModel(fmt.Sprintf("127.0.0.1:%d", port), modelID)
+			}
 		}
 	}
 	if newSettings.NeuralBackendEnabled && targetURL != "" {
 		log.Printf("handlePutSettings: creating neural client for %q", targetURL)
 		client := neural.NewClient(targetURL)
+		if newSettings.NeuralModel != "" && !newSettings.LocalNeuralEngine && !newSettings.LocalNeuralLANServer {
+			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+			_, _ = client.SwitchModel(ctx, newSettings.NeuralModel)
+			cancel()
+		}
 		s.scanner.SetNeuralClient(client)
 	} else {
 		log.Printf("handlePutSettings: disabling neural client")
@@ -873,7 +882,7 @@ func (s *Server) handleSwitchNeuralModel(w http.ResponseWriter, r *http.Request)
 			s.jsonError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if cfg.LocalNeuralEngine && goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64" {
+		if (cfg.LocalNeuralEngine || cfg.LocalNeuralLANServer) && goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64" {
 			port := cfg.LocalNeuralPort
 			if port <= 0 {
 				port = 8765
@@ -882,11 +891,15 @@ func (s *Server) handleSwitchNeuralModel(w http.ResponseWriter, r *http.Request)
 			if cfg.LocalNeuralLANServer {
 				host = "0.0.0.0"
 			}
-			_ = neural.StartServerForModel(fmt.Sprintf("%s:%d", host, port), spec.ID)
+			if err := neural.StartServerForModel(fmt.Sprintf("%s:%d", host, port), spec.ID); err != nil {
+				log.Printf("handleSwitchNeuralModel: StartServerForModel(%s) warning: %v", spec.ID, err)
+			}
 		} else if cfg.NeuralBackendEnabled && cfg.NeuralBackendURL != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 			defer cancel()
-			_, _ = neural.NewClient(cfg.NeuralBackendURL).SwitchModel(ctx, spec.ID)
+			if _, err := neural.NewClient(cfg.NeuralBackendURL).SwitchModel(ctx, spec.ID); err != nil {
+				log.Printf("handleSwitchNeuralModel: remote SwitchModel(%s) warning: %v", spec.ID, err)
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
