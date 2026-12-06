@@ -161,6 +161,9 @@ func (a *App) syncNeuralBackend(cfg config.Settings) {
 	if modelID == "" {
 		modelID = neural.DefaultModelID
 	}
+	if a.db != nil && a.db.GetNeuralModel() != modelID {
+		_ = a.db.SetNeuralModel(modelID)
+	}
 
 	// 1. Manage Apple Silicon CoreML local server
 	if goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64" {
@@ -215,9 +218,10 @@ type LocalNeuralStatus struct {
 	DownloadProgress neural.DownloadProgress `json:"download_progress"`
 	Models           []neural.ModelSpec      `json:"models"`
 	DownloadedModels map[string]bool         `json:"downloaded_models"`
-	ActiveModel      string                  `json:"active_model"`
-	DBNeuralModel    string                  `json:"db_neural_model"`
-	DBEmbeddingCount int                     `json:"db_embedding_count"`
+	ActiveModel       string                  `json:"active_model"`
+	DBNeuralModel     string                  `json:"db_neural_model"`
+	DBEmbeddingCount  int                     `json:"db_embedding_count"`
+	DBEmbeddingCounts map[string]int          `json:"db_embedding_counts"`
 }
 
 func (a *App) GetLocalNeuralStatus() LocalNeuralStatus {
@@ -234,23 +238,26 @@ func (a *App) GetLocalNeuralStatus() LocalNeuralStatus {
 	}
 	dbModel := neural.DefaultModelID
 	dbCount := 0
+	var dbCounts map[string]int
 	if a.db != nil {
 		dbModel = a.db.GetNeuralModel()
-		dbCount, _ = a.db.GetNeuralEmbeddingCount()
+		dbCounts, _ = a.db.GetNeuralEmbeddingCountsByModel()
+		dbCount = dbCounts[activeModel]
 	}
 	return LocalNeuralStatus{
-		Supported:        supported,
-		ModelDownloaded:  neural.IsModelDownloadedFor(activeModel),
-		ModelPath:        neural.GetModelPathFor(activeModel),
-		ServerRunning:    neural.IsServerRunning(),
-		ServerAddr:       neural.GetServerAddr(),
-		LocalIPs:         neural.GetLocalIPs(),
-		DownloadProgress: neural.GetDownloadProgress(),
-		Models:           neural.ListModelSpecs(),
-		DownloadedModels: downloadedMap,
-		ActiveModel:      activeModel,
-		DBNeuralModel:    dbModel,
-		DBEmbeddingCount: dbCount,
+		Supported:         supported,
+		ModelDownloaded:   neural.IsModelDownloadedFor(activeModel),
+		ModelPath:         neural.GetModelPathFor(activeModel),
+		ServerRunning:     neural.IsServerRunning(),
+		ServerAddr:        neural.GetServerAddr(),
+		LocalIPs:          neural.GetLocalIPs(),
+		DownloadProgress:  neural.GetDownloadProgress(),
+		Models:            neural.ListModelSpecs(),
+		DownloadedModels:  downloadedMap,
+		ActiveModel:       activeModel,
+		DBNeuralModel:     dbModel,
+		DBEmbeddingCount:  dbCount,
+		DBEmbeddingCounts: dbCounts,
 	}
 }
 
@@ -289,6 +296,8 @@ func (a *App) SwitchNeuralModel(modelID string, clearEmbeddings bool) error {
 		if err := a.db.ClearNeuralEmbeddings(); err != nil {
 			return err
 		}
+	}
+	if a.db != nil {
 		if err := a.db.SetNeuralModel(spec.ID); err != nil {
 			return err
 		}

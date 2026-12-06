@@ -64,6 +64,10 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 		return nil
 	}
 
+	// Reset per-scan embedding cache so switching neural models between scans
+	// never serves vectors from a previously active model.
+	e.embCache = sync.Map{}
+
 	ignoredPairs := make(map[string]map[string]bool)
 	for _, ig := range ignoredGroups {
 		for i := 0; i < len(ig.IdentifierHashes); i++ {
@@ -235,6 +239,10 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 	if ctx.Err() != nil {
 		return nil
 	}
+
+	// Reset per-scan embedding cache so switching neural models between scans
+	// never serves vectors from a previously active model.
+	e.embCache = sync.Map{}
 
 	totalComp := 0
 	totalSkipD := 0

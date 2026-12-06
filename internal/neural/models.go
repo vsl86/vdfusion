@@ -36,7 +36,7 @@ var supportedModels = map[string]ModelSpec{
 		CoreMLPkgName:   "clip-vit-b32-visual_fp16_bs1.mlpackage",
 		CoreMLCompName:  "clip-vit-b32-visual_fp16_bs1.mlmodelc",
 		PreferredOutput: "image_embeds",
-		ZipURL:          "https://github.com/vsl86/vdfusion/releases/download/v1.2.0/clip-vit-b32-visual_fp16_bs1.zip",
+		ZipURL:          "https://github.com/vsl86/vdfusion/releases/download/latest/clip-vit-b32-visual_fp16_bs1.zip",
 		ApproxSizeMB:    155,
 	},
 	ModelDINOv2Small: {
@@ -50,7 +50,7 @@ var supportedModels = map[string]ModelSpec{
 		CoreMLPkgName:   "dinov2-vits14_fp16_bs1.mlpackage",
 		CoreMLCompName:  "dinov2-vits14_fp16_bs1.mlmodelc",
 		PreferredOutput: "last_hidden_state",
-		ZipURL:          "https://github.com/vsl86/vdfusion/releases/download/v1.4.0/dinov2-vits14_fp16_bs1.zip",
+		ZipURL:          "https://github.com/vsl86/vdfusion/releases/download/latest/dinov2-vits14_fp16_bs1.zip",
 		ApproxSizeMB:    45,
 	},
 }
