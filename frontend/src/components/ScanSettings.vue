@@ -592,6 +592,9 @@ const switchModelNow = async () => {
     if (baseSettings.value) {
       baseSettings.value.neural_model = selectedModelId.value
     }
+    if (settings.value.neural_backend_enabled && settings.value.neural_backend_url) {
+      await testNeuralBackendConnection()
+    }
     emit('results-changed')
   } catch (e) {
     alert(`Failed to switch model: ${e.message}`)
@@ -688,7 +691,17 @@ const startModelDownload = async () => {
         if (!st.download_progress.active) {
           clearInterval(interval)
           downloadingModel.value = false
-          loadLocalNeuralStatus()
+          await loadLocalNeuralStatus()
+          if (localNeuralStatus.value.server_running && (settings.value.local_neural_engine || settings.value.local_neural_lan_server)) {
+            try {
+              await SaveSettings(settings.value)
+              await StartLocalNeuralServer(!!settings.value.local_neural_lan_server, settings.value.local_neural_port || 8765)
+              if (baseSettings.value) baseSettings.value.neural_model = selectedModelId.value
+            } catch (e) {}
+          }
+          if (neuralTestResult.value && settings.value.neural_backend_url) {
+            await testNeuralBackendConnection()
+          }
         }
       }
     }, 1000)
@@ -879,6 +892,7 @@ const refresh = async () => {
     ])
     if (s) {
       if (s.neural_phash_gate === undefined) s.neural_phash_gate = 60
+      if (!s.neural_model) s.neural_model = 'clip-vit-b32'
       if (isRemote.value) {
         s.local_neural_engine = false
       }
@@ -920,16 +934,22 @@ const onDirSelected = (path) => {
 
 const save = async () => {
   try {
-    // If running in desktop Mac app, sync local neural server
+    await SaveSettings(settings.value)
+
+    // Sync local neural server AFTER SaveSettings so it picks up the newly saved neural_model
     try {
-      if (settings.value.local_neural_lan_server) {
-        await StartLocalNeuralServer(true, settings.value.local_neural_port || 8765)
-      } else if (!settings.value.local_neural_engine) {
+      if (settings.value.local_neural_lan_server || settings.value.local_neural_engine) {
+        await StartLocalNeuralServer(!!settings.value.local_neural_lan_server, settings.value.local_neural_port || 8765)
+      } else {
         await StopLocalNeuralServer()
       }
     } catch (e) {}
 
-    await SaveSettings(settings.value)
+    await loadLocalNeuralStatus()
+    if (neuralTestResult.value && settings.value.neural_backend_url) {
+      await testNeuralBackendConnection()
+    }
+
     baseSettings.value = JSON.parse(JSON.stringify(settings.value))
     saveSuccess.value = true
     try {
