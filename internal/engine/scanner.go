@@ -120,7 +120,14 @@ func (s *Scanner) Start(ctx context.Context, paths []string, cfg config.Settings
 				s.BroadcastProgress(0, 0, "error: neural backend unreachable", "", duration, 0)
 				return
 			}
-			s.BroadcastLog("info", "Neural backend: connected ✓")
+			targetModel := cfg.NeuralModel
+			if targetModel == "" {
+				targetModel = neural.DefaultModelID
+			}
+			if s.db != nil && s.db.GetNeuralModel() != targetModel {
+				_ = s.db.SetNeuralModel(targetModel)
+			}
+			s.BroadcastLog("info", fmt.Sprintf("Neural backend: connected ✓ (model: %s)", targetModel))
 		}
 		files, err := s.db.GetFilesByPrefixesMetadata(paths)
 		if err != nil {

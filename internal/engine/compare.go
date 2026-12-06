@@ -262,7 +262,14 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 		totalNeuralComp += s.neuralComp
 		totalNeuralGateSkip += s.neuralGateSkip
 	}
-	statsMsg := fmt.Sprintf("Comparison Stats: Performed=%d, Neural=%d, NeuralGateSkip=%d, SkipDuration=%d, SkipHash=%d, MaxSimFound=%.1f%%", totalComp, totalNeuralComp, totalNeuralGateSkip, totalSkipD, totalSkipH, maxSim*100.0)
+	activeModel := cfg.NeuralModel
+	if activeModel == "" && e.db != nil {
+		activeModel = e.db.GetNeuralModel()
+	}
+	if activeModel == "" {
+		activeModel = neural.DefaultModelID
+	}
+	statsMsg := fmt.Sprintf("Comparison Stats: Performed=%d, Neural=%d (Model=%s), NeuralGateSkip=%d, SkipDuration=%d, SkipHash=%d, MaxSimFound=%.1f%%", totalComp, totalNeuralComp, activeModel, totalNeuralGateSkip, totalSkipD, totalSkipH, maxSim*100.0)
 	log.Printf("%s", statsMsg)
 	if reporter != nil {
 		reporter.BroadcastLog("info", statsMsg)

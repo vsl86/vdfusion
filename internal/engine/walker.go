@@ -72,6 +72,31 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 		if w.db.GetNeuralModel() != targetModel {
 			_ = w.db.SetNeuralModel(targetModel)
 		}
+
+		// Verify the neural backend is actually running targetModel (and switch it if not)
+		// so we never store CLIP vectors under DINOv2's namespace or vice versa.
+		client := w.neuralClient
+		if client == nil && w.neuralBatchEmbedder != nil {
+			client = w.neuralBatchEmbedder.Client()
+		}
+		if client != nil {
+			infoCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			info, err := client.Info(infoCtx)
+			cancel()
+			if err == nil {
+				backendModel, _ := info["model_id"].(string)
+				if backendModel != "" && backendModel != targetModel {
+					log.Printf("Walker: neural backend is running %q, switching to %q...", backendModel, targetModel)
+					swCtx, swCancel := context.WithTimeout(ctx, 30*time.Second)
+					_, swErr := client.SwitchModel(swCtx, targetModel)
+					swCancel()
+					if swErr != nil {
+						return nil, fmt.Errorf("neural backend is running %s and failed to switch to %s: %w", backendModel, targetModel, swErr)
+					}
+				}
+			}
+		}
+		log.Printf("Walker: active neural model = %s", targetModel)
 	}
 
 	var allFiles []string

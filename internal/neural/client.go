@@ -168,6 +168,14 @@ func NewBatchEmbedder(client *Client) *BatchEmbedder {
 	}
 }
 
+// Client returns the underlying neural HTTP client.
+func (be *BatchEmbedder) Client() *Client {
+	if be == nil {
+		return nil
+	}
+	return be.client
+}
+
 // Start begins the background processing loop for the BatchEmbedder.
 func (be *BatchEmbedder) Start(ctx context.Context) {
 	go be.run(ctx)

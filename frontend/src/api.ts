@@ -327,6 +327,13 @@ export async function GetLocalNeuralStatus(): Promise<any> {
     return fetch(`${apiBase}/api/neural/local-status`).then(r => r.json()).catch(() => ({ supported: false }));
 }
 
+export async function GetServerNeuralStatus(): Promise<any> {
+    if (isWails && window.go?.main?.App?.GetLocalNeuralStatus) {
+        return window.go.main.App.GetLocalNeuralStatus();
+    }
+    return fetch(`${apiBase}/api/neural/local-status`).then(r => r.json()).catch(() => ({ supported: false }));
+}
+
 export async function DownloadLocalNeuralModel(modelId?: string): Promise<any> {
     if (modelId && window.go?.main?.App?.DownloadLocalNeuralModelByID) {
         return window.go.main.App.DownloadLocalNeuralModelByID(modelId);
@@ -341,8 +348,8 @@ export async function DownloadLocalNeuralModel(modelId?: string): Promise<any> {
     }).then(r => r.json());
 }
 
-export async function SwitchNeuralModel(modelId: string, clearEmbeddings = true): Promise<any> {
-    if (window.go?.main?.App?.SwitchNeuralModel) {
+export async function SwitchNeuralModel(modelId: string, clearEmbeddings = false): Promise<any> {
+    if (isWails && window.go?.main?.App?.SwitchNeuralModel) {
         return window.go.main.App.SwitchNeuralModel(modelId, clearEmbeddings);
     }
     const r = await fetch(`${apiBase}/api/neural/switch-model`, {
@@ -357,7 +364,10 @@ export async function SwitchNeuralModel(modelId: string, clearEmbeddings = true)
     return r.json();
 }
 
-export async function StartLocalNeuralServer(lan: boolean, port: number): Promise<any> {
+export async function StartLocalNeuralServer(lan: boolean, port: number, modelId?: string): Promise<any> {
+    if (modelId && window.go?.main?.App?.StartLocalNeuralServerForModel) {
+        return window.go.main.App.StartLocalNeuralServerForModel(lan, port, modelId);
+    }
     if (window.go?.main?.App?.StartLocalNeuralServer) {
         return window.go.main.App.StartLocalNeuralServer(lan, port);
     }

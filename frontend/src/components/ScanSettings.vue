@@ -500,7 +500,7 @@
 
 <script setup>
 import { ref, onMounted, computed, inject, watch, nextTick } from 'vue'
-import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer } from '../api'
+import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, GetServerNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer } from '../api'
 import NumberInput from './NumberInput.vue'
 import SliderFine from './SliderFine.vue'
 import DirPicker from './DirPicker.vue'
@@ -571,7 +571,8 @@ const selectedModelDownloaded = computed(() => {
   return !!localNeuralStatus.value.model_downloaded
 })
 
-const modelCacheCounts = computed(() => localNeuralStatus.value.db_embedding_counts || {})
+const serverNeuralStatus = ref({ db_embedding_counts: {}, db_neural_model: 'clip-vit-b32' })
+const modelCacheCounts = computed(() => serverNeuralStatus.value.db_embedding_counts || localNeuralStatus.value.db_embedding_counts || {})
 
 const switchModelNow = async () => {
   modelSwitching.value = true
@@ -657,13 +658,19 @@ const testNeuralBackendConnection = async () => {
 
 const loadLocalNeuralStatus = async () => {
   try {
-    const st = await GetLocalNeuralStatus()
+    const [st, srv] = await Promise.all([
+      GetLocalNeuralStatus(),
+      GetServerNeuralStatus().catch(() => null)
+    ])
     if (st) {
       localNeuralStatus.value = st
       if (st.download_progress?.active) {
         downloadingModel.value = true
         downloadProgress.value = st.download_progress
       }
+    }
+    if (srv) {
+      serverNeuralStatus.value = srv
     }
   } catch (e) { }
 }
@@ -684,7 +691,7 @@ const startModelDownload = async () => {
           if (localNeuralStatus.value.server_running && (settings.value.local_neural_engine || settings.value.local_neural_lan_server)) {
             try {
               await SaveSettings(settings.value)
-              await StartLocalNeuralServer(!!settings.value.local_neural_lan_server, settings.value.local_neural_port || 8765)
+              await StartLocalNeuralServer(!!settings.value.local_neural_lan_server, settings.value.local_neural_port || 8765, selectedModelId.value)
               if (baseSettings.value) baseSettings.value.neural_model = selectedModelId.value
             } catch (e) {}
           }
@@ -928,7 +935,7 @@ const save = async () => {
     // Sync local neural server AFTER SaveSettings so it picks up the newly saved neural_model
     try {
       if (settings.value.local_neural_lan_server || settings.value.local_neural_engine) {
-        await StartLocalNeuralServer(!!settings.value.local_neural_lan_server, settings.value.local_neural_port || 8765)
+        await StartLocalNeuralServer(!!settings.value.local_neural_lan_server, settings.value.local_neural_port || 8765, selectedModelId.value)
       } else {
         await StopLocalNeuralServer()
       }

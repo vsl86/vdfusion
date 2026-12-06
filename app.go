@@ -319,21 +319,31 @@ func (a *App) SwitchNeuralModel(modelID string, clearEmbeddings bool) error {
 }
 
 func (a *App) StartLocalNeuralServer(lan bool, port int) error {
+	modelID := neural.DefaultModelID
+	if a.settings != nil {
+		if m := a.settings.Get().NeuralModel; m != "" {
+			modelID = m
+		}
+	}
+	return a.StartLocalNeuralServerForModel(lan, port, modelID)
+}
+
+func (a *App) StartLocalNeuralServerForModel(lan bool, port int, modelID string) error {
 	if port <= 0 {
 		port = 8765
+	}
+	if modelID == "" {
+		modelID = neural.DefaultModelID
 	}
 	bindHost := "127.0.0.1"
 	if lan {
 		bindHost = "0.0.0.0"
 	}
-	modelID := neural.DefaultModelID
 	if a.settings != nil {
 		cfg := a.settings.Get()
 		cfg.LocalNeuralLANServer = lan
 		cfg.LocalNeuralPort = port
-		if cfg.NeuralModel != "" {
-			modelID = cfg.NeuralModel
-		}
+		cfg.NeuralModel = modelID
 		_ = a.settings.Update(cfg)
 	}
 	return neural.StartServerForModel(fmt.Sprintf("%s:%d", bindHost, port), modelID)
