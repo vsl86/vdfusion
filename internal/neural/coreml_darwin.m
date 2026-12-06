@@ -14,6 +14,11 @@ static const float CLIP_STD[3]  = {0.26862954f, 0.26130258f, 0.27577711f};
 
 static MLModel *g_coreml_model = nil;
 static NSLock *g_model_lock = nil;
+static int g_input_size = 224;
+static int g_out_dim = 512;
+static float g_mean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
+static float g_std[3]  = {0.26862954f, 0.26130258f, 0.27577711f};
+static NSString *g_preferred_output = @"image_embeds";
 
 static void set_error(char **error_out, NSString *msg) {
     if (error_out != NULL) {
@@ -33,6 +38,18 @@ static BOOL is_valid_mlmodelc(NSFileManager *fm, NSString *path) {
 }
 
 int coreml_init(const char *model_path, char **error_out) {
+    return coreml_init_with_config(model_path, 224, 512, CLIP_MEAN, CLIP_STD, "image_embeds", error_out);
+}
+
+int coreml_init_with_config(
+    const char *model_path,
+    int input_size,
+    int out_dim,
+    const float *mean,
+    const float *std,
+    const char *preferred_output,
+    char **error_out
+) {
     if (error_out != NULL) {
         *error_out = NULL;
     }
@@ -121,6 +138,17 @@ int coreml_init(const char *model_path, char **error_out) {
         }
 
         g_coreml_model = loadedModel;
+        g_input_size = input_size > 0 ? input_size : 224;
+        g_out_dim = out_dim > 0 ? out_dim : 512;
+        if (mean != NULL) {
+            for (int i = 0; i < 3; i++) g_mean[i] = mean[i];
+        }
+        if (std != NULL) {
+            for (int i = 0; i < 3; i++) g_std[i] = std[i];
+        }
+        g_preferred_output = (preferred_output != NULL && strlen(preferred_output) > 0)
+            ? [NSString stringWithUTF8String:preferred_output]
+            : @"image_embeds";
     }
     [g_model_lock unlock];
     return 0;
@@ -141,8 +169,8 @@ static int do_embed(const uint8_t *data, int len, float *out_vec, char **error_o
         return 4;
     }
 
-    size_t width = 224;
-    size_t height = 224;
+    size_t width = (size_t)g_input_size;
+    size_t height = (size_t)g_input_size;
     CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
     uint8_t *rawData = (uint8_t *)calloc(height * width * 4, sizeof(uint8_t));
     if (!rawData) {
@@ -168,7 +196,7 @@ static int do_embed(const uint8_t *data, int len, float *out_vec, char **error_o
     CGContextRelease(ctx);
 
     NSError *error = nil;
-    NSArray<NSNumber *> *shape = @[@1, @3, @224, @224];
+    NSArray<NSNumber *> *shape = @[@1, @3, @(g_input_size), @(g_input_size)];
     MLMultiArray *pixelValues = [[MLMultiArray alloc] initWithShape:shape dataType:MLMultiArrayDataTypeFloat32 error:&error];
     if (error != nil || pixelValues == nil) {
         free(rawData);
@@ -177,23 +205,23 @@ static int do_embed(const uint8_t *data, int len, float *out_vec, char **error_o
     }
 
     float *inputPtr = (float *)pixelValues.dataPointer;
-    int planeSize = 224 * 224;
+    int planeSize = g_input_size * g_input_size;
     float *planeR = inputPtr;
     float *planeG = inputPtr + planeSize;
     float *planeB = inputPtr + planeSize * 2;
 
-    for (int y = 0; y < 224; y++) {
-        for (int x = 0; x < 224; x++) {
-            int srcIdx = (y * 224 + x) * 4;
-            int dstIdx = y * 224 + x;
+    for (int y = 0; y < g_input_size; y++) {
+        for (int x = 0; x < g_input_size; x++) {
+            int srcIdx = (y * g_input_size + x) * 4;
+            int dstIdx = y * g_input_size + x;
 
             float r = ((float)rawData[srcIdx]) / 255.0f;
             float g = ((float)rawData[srcIdx + 1]) / 255.0f;
             float b = ((float)rawData[srcIdx + 2]) / 255.0f;
 
-            planeR[dstIdx] = (r - CLIP_MEAN[0]) / CLIP_STD[0];
-            planeG[dstIdx] = (g - CLIP_MEAN[1]) / CLIP_STD[1];
-            planeB[dstIdx] = (b - CLIP_MEAN[2]) / CLIP_STD[2];
+            planeR[dstIdx] = (r - g_mean[0]) / g_std[0];
+            planeG[dstIdx] = (g - g_mean[1]) / g_std[1];
+            planeB[dstIdx] = (b - g_mean[2]) / g_std[2];
         }
     }
     free(rawData);
@@ -210,30 +238,42 @@ static int do_embed(const uint8_t *data, int len, float *out_vec, char **error_o
         return 9;
     }
 
-    MLFeatureValue *embedVal = [output featureValueForName:@"image_embeds"];
+    MLFeatureValue *embedVal = nil;
+    if (g_preferred_output != nil) {
+        embedVal = [output featureValueForName:g_preferred_output];
+    }
     if (embedVal == nil) {
-        set_error(error_out, @"Feature 'image_embeds' not found in model output");
+        embedVal = [output featureValueForName:@"image_embeds"];
+    }
+    if (embedVal == nil) {
+        embedVal = [output featureValueForName:@"last_hidden_state"];
+    }
+    if (embedVal == nil && output.featureNames.count > 0) {
+        embedVal = [output featureValueForName:[output.featureNames anyObject]];
+    }
+    if (embedVal == nil) {
+        set_error(error_out, @"No output feature found in CoreML model output");
         return 10;
     }
 
     MLMultiArray *embedArr = [embedVal multiArrayValue];
-    if (embedArr == nil || embedArr.count < 512) {
-        set_error(error_out, @"Invalid output dimension in image_embeds");
+    if (embedArr == nil || embedArr.count < (NSInteger)g_out_dim) {
+        set_error(error_out, @"Invalid output dimension in CoreML output");
         return 11;
     }
 
     float *vec = (float *)embedArr.dataPointer;
     float norm = 0.0f;
-    for (int i = 0; i < 512; i++) {
+    for (int i = 0; i < g_out_dim; i++) {
         norm += vec[i] * vec[i];
     }
     norm = sqrtf(norm);
     if (norm > 1e-12f) {
-        for (int i = 0; i < 512; i++) {
+        for (int i = 0; i < g_out_dim; i++) {
             out_vec[i] = vec[i] / norm;
         }
     } else {
-        for (int i = 0; i < 512; i++) {
+        for (int i = 0; i < g_out_dim; i++) {
             out_vec[i] = 0.0f;
         }
     }

@@ -17,6 +17,7 @@ def _coreml_worker_loop(
     model_path_str: str,
     compute_units: int,
     compiled_batch_size: int,
+    preferred_output: str,
     input_queue: mp.Queue,
     output_queue: mp.Queue,
 ) -> None:
@@ -38,7 +39,8 @@ def _coreml_worker_loop(
         ]
 
     model = None
-    output_name = "image_embeds"
+    input_name = "pixel_values"
+    output_name = preferred_output or "image_embeds"
     for cu in compute_units_list:
         try:
             print(f"[coreml-worker] Trying with compute units: {ct.ComputeUnit(cu)}")
@@ -59,8 +61,15 @@ def _coreml_worker_loop(
 
             print(f"[coreml-worker] CoreML model loaded cleanly; warming up with batch size {compiled_batch_size}…")
             dummy = np.zeros((compiled_batch_size, 3, 224, 224), dtype=np.float32)
-            warmup_res = model.predict({"pixel_values": dummy})
-            output_name = "image_embeds" if "image_embeds" in warmup_res else list(warmup_res.keys())[0]
+            warmup_res = model.predict({input_name: dummy})
+            if preferred_output and preferred_output in warmup_res:
+                output_name = preferred_output
+            elif "image_embeds" in warmup_res:
+                output_name = "image_embeds"
+            elif "last_hidden_state" in warmup_res:
+                output_name = "last_hidden_state"
+            else:
+                output_name = list(warmup_res.keys())[0]
             print(f"[coreml-worker] Warmup complete, output={output_name}, shape={warmup_res[output_name].shape}")
             print(f"[coreml-worker] Ready for inference (compute_units={cu}).")
             break  # Exit loop if we successfully loaded and warmed up the model
@@ -81,12 +90,9 @@ def _coreml_worker_loop(
             break
         req_id, batch_arr = item
         try:
-            # print(f"[coreml-worker] Received request {req_id} with batch shape: {batch_arr.shape}")
-            res = model.predict({"pixel_values": batch_arr})
-            # CoreML outputs dictionary mapping output feature name -> numpy array
-            output_name = "image_embeds" if "image_embeds" in res else list(res.keys())[0]
-            # print(f"[coreml-worker] Request {req_id} complete, output shape: {res[output_name].shape}")
-            output_queue.put((req_id, res[output_name]))
+            res = model.predict({input_name: batch_arr})
+            out = res[output_name] if output_name in res else res[list(res.keys())[0]]
+            output_queue.put((req_id, out))
         except Exception as exc:
             print(f"[coreml-worker] Request error: {exc}")
             print(f"[coreml-worker] Traceback: {traceback.format_exc()}")
@@ -99,6 +105,7 @@ class CoreMLProcessBridge:
         model_path: Path,
         compute_units: int | None = None,
         compiled_batch_size: int = 1,
+        preferred_output: str = "image_embeds",
         startup_timeout: float = 60.0,
         predict_timeout: float = 60.0,
     ):
@@ -119,7 +126,7 @@ class CoreMLProcessBridge:
         self.output_queue = ctx.Queue()
         self.process = ctx.Process(
             target=_coreml_worker_loop,
-            args=(str(model_path), compute_units, compiled_batch_size, self.input_queue, self.output_queue),
+            args=(str(model_path), compute_units, compiled_batch_size, preferred_output, self.input_queue, self.output_queue),
             daemon=True,
         )
         self.process.start()

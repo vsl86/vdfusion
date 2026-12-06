@@ -63,6 +63,30 @@ func (c *Client) Info(ctx context.Context) (map[string]any, error) {
 	return out, nil
 }
 
+// SwitchModel asks the neural backend to switch to modelID (e.g. "clip-vit-b32" or "dinov2-vits14").
+func (c *Client) SwitchModel(ctx context.Context, modelID string) (map[string]any, error) {
+	payload, _ := json.Marshal(map[string]string{"model_id": modelID})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/switch-model", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("neural: switch-model returned %d: %s", resp.StatusCode, body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // embedResponse is the JSON shape returned by POST /embed.
 type embedResponse struct {
 	Embeddings [][]float32 `json:"embeddings"`

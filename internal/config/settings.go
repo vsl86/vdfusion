@@ -35,9 +35,10 @@ type Settings struct {
 
 	DebugLogging bool `json:"debug_logging"`
 
-	// Neural backend — remote CLIP ViT-B/32 ONNX service
+	// Neural backend — remote CLIP ViT-B/32 or DINOv2-Small ONNX/CoreML service
 	NeuralBackendEnabled bool    `json:"neural_backend_enabled"`
 	NeuralBackendURL     string  `json:"neural_backend_url"`
+	NeuralModel          string  `json:"neural_model"`
 	NeuralPhashGate      float64 `json:"neural_phash_gate"`
 
 	// Apple Silicon / macOS Native CoreML backend
@@ -68,6 +69,7 @@ func NewSettingsManager(filePath string) *SettingsManager {
 			ShowThumbnails:            true,
 			CleanupOrphans:            false,
 			NeuralBackendURL:          "http://127.0.0.1:8765",
+			NeuralModel:               "clip-vit-b32",
 			NeuralPhashGate:           60,
 			LocalNeuralPort:           8765,
 		},
@@ -125,6 +127,7 @@ func (sm *SettingsManager) Reset() error {
 		ShowThumbnails:            true,
 		CleanupOrphans:            false,
 		NeuralBackendURL:          "http://127.0.0.1:8765",
+		NeuralModel:               "clip-vit-b32",
 		NeuralPhashGate:           60,
 		LocalNeuralPort:           8765,
 	}
