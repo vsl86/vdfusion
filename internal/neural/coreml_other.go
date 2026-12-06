@@ -21,6 +21,16 @@ func InitCoreML(modelPath string) error {
 	return ErrCoreMLNotSupported
 }
 
+// InitCoreMLWithSpec returns an error on non-macOS platforms.
+func InitCoreMLWithSpec(modelPath string, spec ModelSpec) error {
+	return ErrCoreMLNotSupported
+}
+
+// GetLoadedModelSpec returns an empty spec on non-macOS platforms.
+func GetLoadedModelSpec() ModelSpec {
+	return ModelSpec{}
+}
+
 // EmbedImage returns an error on non-macOS platforms.
 func EmbedImage(imageBytes []byte) ([]float32, error) {
 	return nil, ErrCoreMLNotSupported

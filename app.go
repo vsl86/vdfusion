@@ -157,18 +157,23 @@ func (a *App) syncNeuralBackend(cfg config.Settings) {
 		port = 8765
 	}
 
+	modelID := cfg.NeuralModel
+	if modelID == "" {
+		modelID = neural.DefaultModelID
+	}
+
 	// 1. Manage Apple Silicon CoreML local server
 	if goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64" {
-		if (cfg.LocalNeuralEngine || cfg.LocalNeuralLANServer) && neural.IsModelDownloaded() {
+		if (cfg.LocalNeuralEngine || cfg.LocalNeuralLANServer) && neural.IsModelDownloadedFor(modelID) {
 			bindHost := "127.0.0.1"
 			if cfg.LocalNeuralLANServer {
 				bindHost = "0.0.0.0"
 			}
 			addr := fmt.Sprintf("%s:%d", bindHost, port)
-			if err := neural.StartServer(addr); err != nil {
-				log.Printf("syncNeuralBackend: StartServer(%s) error: %v", addr, err)
+			if err := neural.StartServerForModel(addr, modelID); err != nil {
+				log.Printf("syncNeuralBackend: StartServerForModel(%s, %s) error: %v", addr, modelID, err)
 			} else {
-				log.Printf("syncNeuralBackend: local CoreML server running on %s", addr)
+				log.Printf("syncNeuralBackend: local CoreML server running on %s (model=%s)", addr, modelID)
 			}
 		} else if !cfg.LocalNeuralEngine && !cfg.LocalNeuralLANServer {
 			if neural.IsServerRunning() {
@@ -203,29 +208,99 @@ type LocalNeuralStatus struct {
 	ServerAddr       string                  `json:"server_addr"`
 	LocalIPs         []string                `json:"local_ips"`
 	DownloadProgress neural.DownloadProgress `json:"download_progress"`
+	Models           []neural.ModelSpec      `json:"models"`
+	DownloadedModels map[string]bool         `json:"downloaded_models"`
+	ActiveModel      string                  `json:"active_model"`
+	DBNeuralModel    string                  `json:"db_neural_model"`
+	DBEmbeddingCount int                     `json:"db_embedding_count"`
 }
 
 func (a *App) GetLocalNeuralStatus() LocalNeuralStatus {
 	supported := goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64"
+	activeModel := neural.DefaultModelID
+	if a.settings != nil {
+		if m := a.settings.Get().NeuralModel; m != "" {
+			activeModel = m
+		}
+	}
+	downloadedMap := make(map[string]bool)
+	for _, spec := range neural.ListModelSpecs() {
+		downloadedMap[spec.ID] = neural.IsModelDownloadedFor(spec.ID)
+	}
+	dbModel := neural.DefaultModelID
+	dbCount := 0
+	if a.db != nil {
+		dbModel = a.db.GetNeuralModel()
+		dbCount, _ = a.db.GetNeuralEmbeddingCount()
+	}
 	return LocalNeuralStatus{
 		Supported:        supported,
-		ModelDownloaded:  neural.IsModelDownloaded(),
-		ModelPath:        neural.GetModelPath(),
+		ModelDownloaded:  neural.IsModelDownloadedFor(activeModel),
+		ModelPath:        neural.GetModelPathFor(activeModel),
 		ServerRunning:    neural.IsServerRunning(),
 		ServerAddr:       neural.GetServerAddr(),
 		LocalIPs:         neural.GetLocalIPs(),
 		DownloadProgress: neural.GetDownloadProgress(),
+		Models:           neural.ListModelSpecs(),
+		DownloadedModels: downloadedMap,
+		ActiveModel:      activeModel,
+		DBNeuralModel:    dbModel,
+		DBEmbeddingCount: dbCount,
 	}
 }
 
 func (a *App) DownloadLocalNeuralModel() error {
+	modelID := neural.DefaultModelID
+	if a.settings != nil {
+		if m := a.settings.Get().NeuralModel; m != "" {
+			modelID = m
+		}
+	}
+	return a.DownloadLocalNeuralModelByID(modelID)
+}
+
+func (a *App) DownloadLocalNeuralModelByID(modelID string) error {
+	if modelID == "" {
+		modelID = neural.DefaultModelID
+	}
 	go func() {
-		_ = neural.DownloadModel(func(p neural.DownloadProgress) {
+		_ = neural.DownloadModelFor(modelID, func(p neural.DownloadProgress) {
 			if a.ctx != nil {
 				runtime.EventsEmit(a.ctx, "neural_download_progress", p)
 			}
 		})
 	}()
+	return nil
+}
+
+// SwitchNeuralModel switches the configured neural model, optionally clearing cached
+// neural embeddings in SQLite (preserving files, pHash, and ignored groups).
+func (a *App) SwitchNeuralModel(modelID string, clearEmbeddings bool) error {
+	spec, err := neural.GetModelSpec(modelID)
+	if err != nil {
+		return err
+	}
+	if clearEmbeddings && a.db != nil {
+		if err := a.db.ClearNeuralEmbeddings(); err != nil {
+			return err
+		}
+		if err := a.db.SetNeuralModel(spec.ID); err != nil {
+			return err
+		}
+	}
+	if a.settings != nil {
+		cfg := a.settings.Get()
+		cfg.NeuralModel = spec.ID
+		if err := a.settings.Update(cfg); err != nil {
+			return err
+		}
+		a.syncNeuralBackend(cfg)
+		if cfg.NeuralBackendEnabled && cfg.NeuralBackendURL != "" && !cfg.LocalNeuralEngine {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_, _ = neural.NewClient(cfg.NeuralBackendURL).SwitchModel(ctx, spec.ID)
+		}
+	}
 	return nil
 }
 
@@ -237,13 +312,17 @@ func (a *App) StartLocalNeuralServer(lan bool, port int) error {
 	if lan {
 		bindHost = "0.0.0.0"
 	}
+	modelID := neural.DefaultModelID
 	if a.settings != nil {
 		cfg := a.settings.Get()
 		cfg.LocalNeuralLANServer = lan
 		cfg.LocalNeuralPort = port
+		if cfg.NeuralModel != "" {
+			modelID = cfg.NeuralModel
+		}
 		_ = a.settings.Update(cfg)
 	}
-	return neural.StartServer(fmt.Sprintf("%s:%d", bindHost, port))
+	return neural.StartServerForModel(fmt.Sprintf("%s:%d", bindHost, port), modelID)
 }
 
 func (a *App) StopLocalNeuralServer() error {

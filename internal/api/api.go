@@ -101,6 +101,7 @@ func (s *Server) setupRoutes() {
 		r.Post("/settings/test-neural", s.handleTestNeuralBackend)
 		r.Get("/neural/local-status", s.handleGetLocalNeuralStatus)
 		r.Post("/neural/download", s.handleDownloadNeuralModel)
+		r.Post("/neural/switch-model", s.handleSwitchNeuralModel)
 	})
 
 	// Static assets (built frontend)
@@ -291,11 +292,15 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		if port <= 0 {
 			port = 8765
 		}
+		modelID := newSettings.NeuralModel
+		if modelID == "" {
+			modelID = neural.DefaultModelID
+		}
 		targetURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 		if newSettings.LocalNeuralLANServer {
-			_ = neural.StartServer(fmt.Sprintf("0.0.0.0:%d", port))
+			_ = neural.StartServerForModel(fmt.Sprintf("0.0.0.0:%d", port), modelID)
 		} else {
-			_ = neural.StartServer(fmt.Sprintf("127.0.0.1:%d", port))
+			_ = neural.StartServerForModel(fmt.Sprintf("127.0.0.1:%d", port), modelID)
 		}
 	}
 	if newSettings.NeuralBackendEnabled && targetURL != "" {
@@ -781,23 +786,113 @@ func (s *Server) handleTestNeuralBackend(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleGetLocalNeuralStatus(w http.ResponseWriter, r *http.Request) {
 	supported := goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64"
+	activeModel := neural.DefaultModelID
+	if s.settings != nil {
+		if m := s.settings.Get().NeuralModel; m != "" {
+			activeModel = m
+		}
+	}
+	downloadedMap := make(map[string]bool)
+	for _, spec := range neural.ListModelSpecs() {
+		downloadedMap[spec.ID] = neural.IsModelDownloadedFor(spec.ID)
+	}
+	dbModel := neural.DefaultModelID
+	dbCount := 0
+	if s.db != nil {
+		dbModel = s.db.GetNeuralModel()
+		dbCount, _ = s.db.GetNeuralEmbeddingCount()
+	}
 	status := map[string]any{
-		"supported":         supported,
-		"model_downloaded":  neural.IsModelDownloaded(),
-		"model_path":        neural.GetModelPath(),
-		"server_running":    neural.IsServerRunning(),
-		"server_addr":       neural.GetServerAddr(),
-		"local_ips":         neural.GetLocalIPs(),
-		"download_progress": neural.GetDownloadProgress(),
+		"supported":          supported,
+		"model_downloaded":   neural.IsModelDownloadedFor(activeModel),
+		"model_path":         neural.GetModelPathFor(activeModel),
+		"server_running":     neural.IsServerRunning(),
+		"server_addr":        neural.GetServerAddr(),
+		"local_ips":          neural.GetLocalIPs(),
+		"download_progress":  neural.GetDownloadProgress(),
+		"models":             neural.ListModelSpecs(),
+		"downloaded_models":  downloadedMap,
+		"active_model":       activeModel,
+		"db_neural_model":    dbModel,
+		"db_embedding_count": dbCount,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(status)
 }
 
 func (s *Server) handleDownloadNeuralModel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ModelID string `json:"model_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	modelID := body.ModelID
+	if modelID == "" {
+		modelID = r.URL.Query().Get("model_id")
+	}
+	if modelID == "" && s.settings != nil {
+		modelID = s.settings.Get().NeuralModel
+	}
+	if modelID == "" {
+		modelID = neural.DefaultModelID
+	}
 	go func() {
-		_ = neural.DownloadModel(nil)
+		_ = neural.DownloadModelFor(modelID, nil)
 	}()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"status": "download_started"})
+	json.NewEncoder(w).Encode(map[string]any{"status": "download_started", "model_id": modelID})
+}
+
+func (s *Server) handleSwitchNeuralModel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ModelID         string `json:"model_id"`
+		ClearEmbeddings bool   `json:"clear_embeddings"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.jsonError(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	spec, err := neural.GetModelSpec(req.ModelID)
+	if err != nil {
+		s.jsonError(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.ClearEmbeddings && s.db != nil {
+		if err := s.db.ClearNeuralEmbeddings(); err != nil {
+			s.jsonError(w, fmt.Sprintf("failed to clear neural embeddings: %v", err), http.StatusInternalServerError)
+			return
+		}
+		if err := s.db.SetNeuralModel(spec.ID); err != nil {
+			s.jsonError(w, fmt.Sprintf("failed to update db neural model: %v", err), http.StatusInternalServerError)
+			return
+		}
+	}
+	if s.settings != nil {
+		cfg := s.settings.Get()
+		cfg.NeuralModel = spec.ID
+		if err := s.settings.Update(cfg); err != nil {
+			s.jsonError(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if cfg.LocalNeuralEngine && goruntime.GOOS == "darwin" && goruntime.GOARCH == "arm64" {
+			port := cfg.LocalNeuralPort
+			if port <= 0 {
+				port = 8765
+			}
+			host := "127.0.0.1"
+			if cfg.LocalNeuralLANServer {
+				host = "0.0.0.0"
+			}
+			_ = neural.StartServerForModel(fmt.Sprintf("%s:%d", host, port), spec.ID)
+		} else if cfg.NeuralBackendEnabled && cfg.NeuralBackendURL != "" {
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			defer cancel()
+			_, _ = neural.NewClient(cfg.NeuralBackendURL).SwitchModel(ctx, spec.ID)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"status":  "ok",
+		"model":   spec,
+		"cleared": req.ClearEmbeddings,
+	})
 }

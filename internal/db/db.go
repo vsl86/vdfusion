@@ -730,6 +730,56 @@ func (d *Database) GetInstanceID() string {
 	return id
 }
 
+// GetNeuralModel returns the neural model ID associated with cached embeddings in this DB.
+// Existing databases without this key default to neural.DefaultModelID ("clip-vit-b32").
+func (d *Database) GetNeuralModel() string {
+	m, err := d.GetMeta("active_neural_model")
+	if err != nil || m == "" {
+		return neural.DefaultModelID
+	}
+	return m
+}
+
+// SetNeuralModel records the active neural model ID in the DB metadata table.
+func (d *Database) SetNeuralModel(modelID string) error {
+	if modelID == "" {
+		modelID = neural.DefaultModelID
+	}
+	return d.SetMeta("active_neural_model", modelID)
+}
+
+// GetNeuralEmbeddingCount returns the number of distinct files that currently have cached neural embeddings.
+func (d *Database) GetNeuralEmbeddingCount() (int, error) {
+	var count int
+	err := d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s", embeddingsShadowTable)).Scan(&count)
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// ClearNeuralEmbeddings removes all cached neural embeddings and centroids while preserving
+// file metadata, pHashes, and ignored groups so neural vectors can be cleanly re-extracted
+// after switching models.
+func (d *Database) ClearNeuralEmbeddings() error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s", embeddingsShadowTable)); err != nil {
+		return fmt.Errorf("clear embeddings shadow table: %w", err)
+	}
+	if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s", centroidShadowTable)); err != nil {
+		return fmt.Errorf("clear centroid shadow table: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM vector_storage`); err != nil {
+		return fmt.Errorf("clear vector_storage: %w", err)
+	}
+	return tx.Commit()
+}
+
 func packHashes(hashes []uint64) []byte {
 	buf := make([]byte, 8*len(hashes))
 	for i, h := range hashes {

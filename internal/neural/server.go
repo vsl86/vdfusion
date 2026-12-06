@@ -3,7 +3,6 @@ package neural
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,29 +12,43 @@ import (
 )
 
 var (
-	serverMu sync.Mutex
-	srv      *http.Server
-	srvAddr  string
+	serverMu      sync.Mutex
+	srv           *http.Server
+	srvAddr       string
+	activeModelID = DefaultModelID
 )
 
-// StartServer starts the neural HTTP server on the given address (e.g. "127.0.0.1:8765" or "0.0.0.0:8765").
-// If CoreML is not yet loaded, it attempts to load it using the model found by GetModelPath().
+// StartServer starts the neural HTTP server with the default model.
 func StartServer(bindAddr string) error {
+	return StartServerForModel(bindAddr, DefaultModelID)
+}
+
+// StartServerForModel starts the neural HTTP server on bindAddr using the specified modelID.
+func StartServerForModel(bindAddr, modelID string) error {
+	spec, err := GetModelSpec(modelID)
+	if err != nil {
+		return err
+	}
+
 	serverMu.Lock()
 	defer serverMu.Unlock()
 
-	if srv != nil {
-		return nil // already running
+	if !IsCoreMLLoaded() || GetLoadedModelSpec().ID != spec.ID {
+		mPath := GetModelPathFor(spec.ID)
+		if mPath == "" {
+			return fmt.Errorf("neural model %s is not downloaded yet", spec.ID)
+		}
+		if IsCoreMLLoaded() {
+			CloseCoreML()
+		}
+		if err := InitCoreMLWithSpec(mPath, spec); err != nil {
+			return fmt.Errorf("failed to load CoreML model %s: %w", spec.ID, err)
+		}
+		activeModelID = spec.ID
 	}
 
-	if !IsCoreMLLoaded() {
-		mPath := GetModelPath()
-		if mPath == "" {
-			return errors.New("neural model is not downloaded yet")
-		}
-		if err := InitCoreML(mPath); err != nil {
-			return fmt.Errorf("failed to load CoreML model: %w", err)
-		}
+	if srv != nil {
+		return nil // already running (and model is now synced)
 	}
 
 	mux := http.NewServeMux()
@@ -48,20 +61,85 @@ func StartServer(bindAddr string) error {
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "message": "model not loaded"})
 			return
 		}
+		loaded := GetLoadedModelSpec()
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":        "ok",
+			"model_id":      loaded.ID,
+			"model":         loaded.Name,
+			"embedding_dim": loaded.EmbeddingDim,
+		})
 	})
 
 	// GET /info
 	mux.HandleFunc("/info", func(w http.ResponseWriter, r *http.Request) {
+		loaded := GetLoadedModelSpec()
+		if loaded.ID == "" {
+			loaded, _ = GetModelSpec(activeModelID)
+		}
+		var available []string
+		var supported []string
+		for _, s := range ListModelSpecs() {
+			supported = append(supported, s.ID)
+			if IsModelDownloadedFor(s.ID) {
+				available = append(available, s.ID)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status":     "ok",
-			"model":      "clip-vit-b32-visual_fp16_bs1",
-			"device":     "Apple Neural Engine (ANE)",
-			"batch_size": 1,
-			"backend":    "coreml-native",
+			"status":           "ok",
+			"model_id":         loaded.ID,
+			"model":            loaded.Name,
+			"embedding_dim":    loaded.EmbeddingDim,
+			"input_size":       loaded.InputSize,
+			"available_models": available,
+			"supported_models": supported,
+			"device":           "Apple Neural Engine (ANE)",
+			"batch_size":       1,
+			"backend":          "coreml-native",
+		})
+	})
+
+	// POST /switch-model
+	mux.HandleFunc("/switch-model", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ModelID string `json:"model_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, fmt.Sprintf("invalid json: %v", err), http.StatusBadRequest)
+			return
+		}
+		targetSpec, err := GetModelSpec(req.ModelID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mPath := GetModelPathFor(targetSpec.ID)
+		if mPath == "" {
+			http.Error(w, fmt.Sprintf("model %s is not downloaded", targetSpec.ID), http.StatusNotFound)
+			return
+		}
+		if GetLoadedModelSpec().ID != targetSpec.ID {
+			if IsCoreMLLoaded() {
+				CloseCoreML()
+			}
+			if err := InitCoreMLWithSpec(mPath, targetSpec); err != nil {
+				http.Error(w, fmt.Sprintf("failed to load model %s: %v", targetSpec.ID, err), http.StatusInternalServerError)
+				return
+			}
+			activeModelID = targetSpec.ID
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":        "ok",
+			"model_id":      targetSpec.ID,
+			"model":         targetSpec.Name,
+			"embedding_dim": targetSpec.EmbeddingDim,
 		})
 	})
 

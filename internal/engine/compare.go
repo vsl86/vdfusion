@@ -548,7 +548,7 @@ func (e *ComparisonEngine) phashSimilarity(a, b *db.FileRecord) float64 {
 func (e *ComparisonEngine) neuralSimilarity(a, b [][]float32) (float64, bool) {
 	n := len(a)
 	m := len(b)
-	if n == 0 || m == 0 {
+	if n == 0 || m == 0 || len(a[0]) == 0 || len(a[0]) != len(b[0]) {
 		return 0, false
 	}
 	if n == 1 && m == 1 {

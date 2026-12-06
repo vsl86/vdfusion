@@ -26,12 +26,15 @@ var (
 
 type DownloadProgress struct {
 	Active     bool    `json:"active"`
+	ModelID    string  `json:"model_id,omitempty"`
 	Downloaded int64   `json:"downloaded"`
 	Total      int64   `json:"total"`
 	Percent    float64 `json:"percent"`
 	Status     string  `json:"status"`
 	Error      string  `json:"error,omitempty"`
 }
+
+var downloadModelID string
 
 // GetModelDir returns the directory where neural models are stored.
 func GetModelDir() (string, error) {
@@ -46,18 +49,28 @@ func GetModelDir() (string, error) {
 	return dir, nil
 }
 
-// GetModelPath returns the path to the model if it exists, checking:
+// GetModelPath returns the path to the default model if it exists.
+func GetModelPath() string {
+	return GetModelPathFor(DefaultModelID)
+}
+
+// GetModelPathFor returns the path to the specified model if it exists, checking:
 // 1. App Support directory (~/Library/Application Support/vdfusion/models/)
 // 2. Local dev repository path (neural/models/ walking up parent dirs)
-func GetModelPath() string {
+func GetModelPathFor(modelID string) string {
+	spec, err := GetModelSpec(modelID)
+	if err != nil {
+		return ""
+	}
+
 	// 1. App Support
 	dir, err := GetModelDir()
 	if err == nil {
-		pkg := filepath.Join(dir, ModelFileName)
+		pkg := filepath.Join(dir, spec.CoreMLPkgName)
 		if fi, err := os.Stat(pkg); err == nil && fi.IsDir() {
 			return pkg
 		}
-		c := filepath.Join(dir, ModelCompiledName)
+		c := filepath.Join(dir, spec.CoreMLCompName)
 		if fi, err := os.Stat(c); err == nil && fi.IsDir() {
 			return c
 		}
@@ -66,7 +79,7 @@ func GetModelPath() string {
 	// 2. Walk up parent directories to find repo's neural/models
 	searchDir := "."
 	for i := 0; i < 5; i++ {
-		candidate := filepath.Join(searchDir, "neural", "models", ModelFileName)
+		candidate := filepath.Join(searchDir, "neural", "models", spec.CoreMLPkgName)
 		if fi, err := os.Stat(candidate); err == nil && fi.IsDir() {
 			abs, err := filepath.Abs(candidate)
 			if err == nil {
@@ -74,7 +87,7 @@ func GetModelPath() string {
 			}
 			return candidate
 		}
-		candidateC := filepath.Join(searchDir, "neural", "models", ModelCompiledName)
+		candidateC := filepath.Join(searchDir, "neural", "models", spec.CoreMLCompName)
 		if fi, err := os.Stat(candidateC); err == nil && fi.IsDir() {
 			abs, err := filepath.Abs(candidateC)
 			if err == nil {
@@ -88,9 +101,14 @@ func GetModelPath() string {
 	return ""
 }
 
-// IsModelDownloaded returns true if a model package is available on disk.
+// IsModelDownloaded returns true if the default model package is available on disk.
 func IsModelDownloaded() bool {
-	return GetModelPath() != ""
+	return IsModelDownloadedFor(DefaultModelID)
+}
+
+// IsModelDownloadedFor returns true if the specified model package is available on disk.
+func IsModelDownloadedFor(modelID string) bool {
+	return GetModelPathFor(modelID) != ""
 }
 
 // GetDownloadProgress returns the current model download progress.
@@ -99,19 +117,31 @@ func GetDownloadProgress() DownloadProgress {
 	defer downloadMu.Unlock()
 	return DownloadProgress{
 		Active:  isDownloading,
+		ModelID: downloadModelID,
 		Percent: downloadPercent,
 		Status:  downloadStatusText,
 	}
 }
 
-// DownloadModel downloads the zip package from GitHub Release and extracts it.
+// DownloadModel downloads the default model zip package from GitHub Release and extracts it.
 func DownloadModel(progressCb func(p DownloadProgress)) error {
+	return DownloadModelFor(DefaultModelID, progressCb)
+}
+
+// DownloadModelFor downloads the zip package for modelID from GitHub Release and extracts it.
+func DownloadModelFor(modelID string, progressCb func(p DownloadProgress)) error {
+	spec, err := GetModelSpec(modelID)
+	if err != nil {
+		return err
+	}
+
 	downloadMu.Lock()
 	if isDownloading {
 		downloadMu.Unlock()
 		return fmt.Errorf("download already in progress")
 	}
 	isDownloading = true
+	downloadModelID = spec.ID
 	downloadPercent = 0
 	downloadStatusText = "Connecting..."
 	downloadMu.Unlock()
@@ -130,6 +160,7 @@ func DownloadModel(progressCb func(p DownloadProgress)) error {
 		downloadStatusText = status
 		p := DownloadProgress{
 			Active:     isDownloading,
+			ModelID:    spec.ID,
 			Downloaded: downloaded,
 			Total:      total,
 			Percent:    downloadPercent,
@@ -148,12 +179,12 @@ func DownloadModel(progressCb func(p DownloadProgress)) error {
 		return err
 	}
 
-	tmpZipPath := filepath.Join(targetDir, "model.zip.download")
+	tmpZipPath := filepath.Join(targetDir, fmt.Sprintf("%s.zip.download", spec.ID))
 	_ = os.Remove(tmpZipPath)
 
-	updateProgress(0, 0, "Downloading model archive (~155 MB)...", "")
+	updateProgress(0, 0, fmt.Sprintf("Downloading %s (~%d MB)...", spec.Name, spec.ApproxSizeMB), "")
 
-	resp, err := http.Get(ModelZipURL)
+	resp, err := http.Get(spec.ZipURL)
 	if err != nil {
 		updateProgress(0, 0, "Network error", err.Error())
 		return fmt.Errorf("failed to download model: %w", err)

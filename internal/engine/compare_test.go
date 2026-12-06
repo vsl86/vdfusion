@@ -345,3 +345,20 @@ func BenchmarkPHashSimilarity(b *testing.B) {
 		e.phashSimilarity(&recA, &recB)
 	}
 }
+
+func TestNeuralDimensionMismatch(t *testing.T) {
+	e := NewComparisonEngine()
+	vec512 := make([]float32, 512)
+	vec384 := make([]float32, 384)
+	vec512[0] = 1.0
+	vec384[0] = 1.0
+
+	if score, ok := e.neuralSimilarity([][]float32{vec512}, [][]float32{vec384}); ok || score != 0 {
+		t.Fatalf("expected (0, false) for 512-d vs 384-d mismatch, got (%v, %v)", score, ok)
+	}
+
+	// Same 384-d vectors (DINOv2-Small) should match cleanly
+	if score, ok := e.neuralSimilarity([][]float32{vec384}, [][]float32{vec384}); !ok || score != 1.0 {
+		t.Fatalf("expected (1.0, true) for matching 384-d vectors, got (%v, %v)", score, ok)
+	}
+}

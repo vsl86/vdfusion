@@ -41,6 +41,7 @@ RUN pip install --no-cache-dir \
     python-multipart
 
 # ── Application ───────────────────────────────────────────────────────────────
+COPY models_config.py  ./models_config.py
 COPY server.py         ./server.py
 COPY download_model.py ./download_model.py
 
@@ -48,6 +49,7 @@ COPY download_model.py ./download_model.py
 VOLUME ["/models"]
 
 ENV MODEL_DIR=/models \
+    NEURAL_MODEL=clip-vit-b32 \
     MAX_BATCH=32 \
     ORT_THREADS=4 \
     PYTHONUNBUFFERED=1

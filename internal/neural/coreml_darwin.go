@@ -18,7 +18,9 @@ import (
 )
 
 var (
-	coremlMu sync.Mutex
+	coremlMu     sync.Mutex
+	coremlOutDim = 512
+	loadedSpec   ModelSpec
 )
 
 // IsCoreMLAvailable returns true on macOS with Cgo enabled.
@@ -31,17 +33,34 @@ func IsCoreMLLoaded() bool {
 	return bool(C.coreml_is_loaded())
 }
 
-// InitCoreML compiles (if needed) and loads the CoreML model located at modelPath.
+// InitCoreML compiles (if needed) and loads the default CLIP CoreML model located at modelPath.
 // modelPath can be a .mlpackage or .mlmodelc.
 func InitCoreML(modelPath string) error {
+	spec, _ := GetModelSpec(DefaultModelID)
+	return InitCoreMLWithSpec(modelPath, spec)
+}
+
+// InitCoreMLWithSpec compiles (if needed) and loads the CoreML model described by spec.
+func InitCoreMLWithSpec(modelPath string, spec ModelSpec) error {
 	coremlMu.Lock()
 	defer coremlMu.Unlock()
 
 	cPath := C.CString(modelPath)
 	defer C.free(unsafe.Pointer(cPath))
 
+	cPref := C.CString(spec.PreferredOutput)
+	defer C.free(unsafe.Pointer(cPref))
+
 	var cErr *C.char
-	ret := C.coreml_init(cPath, &cErr)
+	ret := C.coreml_init_with_config(
+		cPath,
+		C.int(spec.InputSize),
+		C.int(spec.EmbeddingDim),
+		(*C.float)(unsafe.Pointer(&spec.Mean[0])),
+		(*C.float)(unsafe.Pointer(&spec.Std[0])),
+		cPref,
+		&cErr,
+	)
 	if ret != 0 {
 		var errMsg string
 		if cErr != nil {
@@ -53,10 +72,19 @@ func InitCoreML(modelPath string) error {
 		return errors.New(errMsg)
 	}
 
+	coremlOutDim = spec.EmbeddingDim
+	loadedSpec = spec
 	return nil
 }
 
-// EmbedImage extracts 512-dimensional CLIP embedding for a single image (JPEG or PNG).
+// GetLoadedModelSpec returns the spec of the currently loaded CoreML model.
+func GetLoadedModelSpec() ModelSpec {
+	coremlMu.Lock()
+	defer coremlMu.Unlock()
+	return loadedSpec
+}
+
+// EmbedImage extracts an L2-normalized embedding for a single image (JPEG or PNG).
 func EmbedImage(imageBytes []byte) ([]float32, error) {
 	if len(imageBytes) == 0 {
 		return nil, errors.New("empty image data")
@@ -65,7 +93,11 @@ func EmbedImage(imageBytes []byte) ([]float32, error) {
 	coremlMu.Lock()
 	defer coremlMu.Unlock()
 
-	out := make([]float32, 512)
+	dim := coremlOutDim
+	if dim <= 0 {
+		dim = 512
+	}
+	out := make([]float32, dim)
 	var cErr *C.char
 
 	ret := C.coreml_embed_image(

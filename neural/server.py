@@ -41,14 +41,19 @@ try:
 except ImportError:
     COREML_AVAILABLE = False
 
+from models_config import DEFAULT_MODEL_ID, MODEL_CONFIGS, get_model_config
+
 # ---------------------------------------------------------------------------
-# Constants
+# Constants & Active Model Selection
 # ---------------------------------------------------------------------------
 
 MODEL_DIR = Path(os.environ.get("MODEL_DIR", "/models"))
-VISUAL_MODEL_ONNX = MODEL_DIR / "clip-vit-b32-visual_fp16.onnx"
-VISUAL_MODEL_COREML = MODEL_DIR / "clip-vit-b32-visual_fp16.mlpackage"
-VISUAL_MODEL_MLMODELC = MODEL_DIR / "clip-vit-b32-visual_fp16.mlmodelc"
+MODEL_ID = os.environ.get("NEURAL_MODEL", DEFAULT_MODEL_ID)
+MODEL_CFG = get_model_config(MODEL_ID)
+
+VISUAL_MODEL_ONNX = MODEL_DIR / MODEL_CFG["onnx_filename"]
+VISUAL_MODEL_COREML = MODEL_DIR / f"{MODEL_CFG['coreml_prefix']}.mlpackage"
+VISUAL_MODEL_MLMODELC = MODEL_DIR / f"{MODEL_CFG['coreml_prefix']}.mlmodelc"
 
 import psutil
 
@@ -102,41 +107,41 @@ else:
 
 print(f"[neural] System memory: {mem.total / (1024**3):.1f} GB, using MAX_BATCH={MAX_BATCH}, PREPROCESS_WORKERS={PREPROCESS_WORKERS}, COMPILED_BATCH_SIZE={COMPILED_BATCH_SIZE}")
 
-if FORCE_ONNX:
-    USE_COREML = False
-    VISUAL_MODEL = VISUAL_MODEL_ONNX
-else:
-    # Check for batch size-specific MLModel package first (e.g., clip-vit-b32-visual_fp16_bs16.mlpackage)
-    batch_specific_mlpackage = MODEL_DIR / f"clip-vit-b32-visual_fp16_bs{COMPILED_BATCH_SIZE}.mlpackage"
-    batch_specific_mlmodelc = MODEL_DIR / f"clip-vit-b32-visual_fp16_bs{COMPILED_BATCH_SIZE}.mlmodelc"
+def _resolve_model_paths(cfg: dict) -> tuple[Path, bool]:
+    onnx_path = MODEL_DIR / cfg["onnx_filename"]
+    if FORCE_ONNX:
+        return onnx_path, False
+
+    prefix = cfg["coreml_prefix"]
+    batch_specific_mlpackage = MODEL_DIR / f"{prefix}_bs{COMPILED_BATCH_SIZE}.mlpackage"
+    batch_specific_mlmodelc = MODEL_DIR / f"{prefix}_bs{COMPILED_BATCH_SIZE}.mlmodelc"
+    coreml_pkg = MODEL_DIR / f"{prefix}.mlpackage"
+    coreml_c = MODEL_DIR / f"{prefix}.mlmodelc"
+
     if batch_specific_mlpackage.exists() and COREML_AVAILABLE:
-        VISUAL_MODEL = batch_specific_mlpackage
-        USE_COREML = True
         print(f"[neural] Found batch-specific MLModel package: {batch_specific_mlpackage}")
-    elif batch_specific_mlmodelc.exists() and COREML_AVAILABLE:
-        VISUAL_MODEL = batch_specific_mlmodelc
-        USE_COREML = True
+        return batch_specific_mlpackage, True
+    if batch_specific_mlmodelc.exists() and COREML_AVAILABLE:
         print(f"[neural] Found batch-specific MLModelC: {batch_specific_mlmodelc}")
-    elif VISUAL_MODEL_COREML.exists() and COREML_AVAILABLE:
-        VISUAL_MODEL = VISUAL_MODEL_COREML
-        USE_COREML = True
-    elif VISUAL_MODEL_MLMODELC.exists() and COREML_AVAILABLE:
-        VISUAL_MODEL = VISUAL_MODEL_MLMODELC
-        USE_COREML = True
-    else:
-        VISUAL_MODEL = VISUAL_MODEL_ONNX
-        USE_COREML = False
+        return batch_specific_mlmodelc, True
+    if coreml_pkg.exists() and COREML_AVAILABLE:
+        return coreml_pkg, True
+    if coreml_c.exists() and COREML_AVAILABLE:
+        return coreml_c, True
+    return onnx_path, False
 
-print(f"[neural] Forced ONNX: {FORCE_ONNX}, Using CoreML: {USE_COREML}")
 
-# CLIP ViT-B/32 normalisation params
-CLIP_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
-CLIP_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
-CLIP_SIZE = 224  # input resolution expected by ViT-B/32
+VISUAL_MODEL, USE_COREML = _resolve_model_paths(MODEL_CFG)
+print(f"[neural] Active model: {MODEL_ID} | Forced ONNX: {FORCE_ONNX}, Using CoreML: {USE_COREML}")
 
-EMBEDDING_DIM = 512
-MODEL_NAME = "clip-vit-b32"
-VERSION = "1.0.0"
+# Model-specific normalisation params
+NORM_MEAN = np.array(MODEL_CFG["mean"], dtype=np.float32)
+NORM_STD = np.array(MODEL_CFG["std"], dtype=np.float32)
+INPUT_SIZE = int(MODEL_CFG["input_size"])
+
+EMBEDDING_DIM = int(MODEL_CFG["embedding_dim"])
+MODEL_NAME = MODEL_CFG["name"]
+VERSION = "1.1.0"
 
 # Parallel preprocessing with thread pool & thread safety lock for CoreML inference
 _preprocess_executor = ThreadPoolExecutor(max_workers=PREPROCESS_WORKERS, thread_name_prefix="preprocess")
@@ -164,6 +169,7 @@ def _build_session(model_path: Path) -> object:
                 model_path,
                 compute_units=compute_units,
                 compiled_batch_size=COMPILED_BATCH_SIZE,
+                preferred_output=MODEL_CFG.get("preferred_output", "image_embeds"),
                 startup_timeout=startup_timeout,
                 predict_timeout=predict_timeout,
             )
@@ -227,11 +233,11 @@ def get_session() -> ort.InferenceSession:
 # ---------------------------------------------------------------------------
 
 def preprocess(image_bytes: bytes) -> np.ndarray:
-    """Load and preprocess a single image into a (3, 224, 224) float32 array."""
+    """Load and preprocess a single image into a (3, INPUT_SIZE, INPUT_SIZE) float32 array."""
     img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-    img = img.resize((CLIP_SIZE, CLIP_SIZE), Image.BICUBIC)
+    img = img.resize((INPUT_SIZE, INPUT_SIZE), Image.BICUBIC)
     arr = np.array(img, dtype=np.float32) / 255.0          # (H, W, 3)
-    arr = (arr - CLIP_MEAN) / CLIP_STD                     # normalise
+    arr = (arr - NORM_MEAN) / NORM_STD                     # normalise
     arr = arr.transpose(2, 0, 1)                            # (3, H, W)
     return arr
 
@@ -253,7 +259,7 @@ async def _warmup() -> None:
     try:
         sess = get_session()
         # Warmup with a blank image — model expects float32 input
-        dummy = np.zeros((COMPILED_BATCH_SIZE, 3, CLIP_SIZE, CLIP_SIZE), dtype=np.float32)
+        dummy = np.zeros((COMPILED_BATCH_SIZE, 3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
 
         if USE_COREML:
             # CoreML worker already performed load + first prediction before INIT_OK.
@@ -273,7 +279,9 @@ async def health() -> JSONResponse:
     return JSONResponse(
         content={
             "status": "ok" if ready else "model_missing",
+            "model_id": MODEL_ID,
             "model": MODEL_NAME,
+            "embedding_dim": EMBEDDING_DIM,
             "uptime_seconds": round(time.time() - _start_time, 1),
         },
         status_code=200 if ready else 503,
@@ -282,10 +290,19 @@ async def health() -> JSONResponse:
 
 @app.get("/info")
 async def info() -> dict:
+    available_models = [
+        mid for mid, mcfg in MODEL_CONFIGS.items()
+        if (MODEL_DIR / mcfg["onnx_filename"]).exists()
+        or (MODEL_DIR / f"{mcfg['coreml_prefix']}_bs{COMPILED_BATCH_SIZE}.mlpackage").exists()
+        or (MODEL_DIR / f"{mcfg['coreml_prefix']}.mlpackage").exists()
+    ]
     return {
+        "model_id": MODEL_ID,
         "model": MODEL_NAME,
         "embedding_dim": EMBEDDING_DIM,
-        "input_size": CLIP_SIZE,
+        "input_size": INPUT_SIZE,
+        "available_models": available_models,
+        "supported_models": list(MODEL_CONFIGS.keys()),
         "version": VERSION,
         "providers": ort.get_available_providers(),
         "engine": "coreml" if USE_COREML else "onnx",
@@ -295,6 +312,59 @@ async def info() -> dict:
         "preprocess_workers": PREPROCESS_WORKERS,
         "memory_total_gb": round(mem.total / (1024**3), 1),
         "memory_available_gb": round(psutil.virtual_memory().available / (1024**3), 1),
+    }
+
+
+@app.post("/switch-model")
+async def switch_model(payload: dict) -> dict:
+    """Switch active neural model at runtime (downloading if missing)."""
+    global MODEL_ID, MODEL_CFG, VISUAL_MODEL_ONNX, VISUAL_MODEL_COREML, VISUAL_MODEL_MLMODELC
+    global VISUAL_MODEL, USE_COREML, NORM_MEAN, NORM_STD, INPUT_SIZE, EMBEDDING_DIM, MODEL_NAME, _session
+
+    target_id = str(payload.get("model_id", "")).strip()
+    try:
+        new_cfg = get_model_config(target_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    with _inference_lock:
+        if target_id == MODEL_ID and _session is not None:
+            return {"status": "ok", "model_id": MODEL_ID, "model": MODEL_NAME, "embedding_dim": EMBEDDING_DIM}
+
+        new_path, new_use_coreml = _resolve_model_paths(new_cfg)
+        if not new_path.exists():
+            from download_model import download
+            download(MODEL_DIR, COMPILED_BATCH_SIZE, model_id=target_id)
+            new_path, new_use_coreml = _resolve_model_paths(new_cfg)
+
+        if _session is not None and hasattr(_session, "close"):
+            try:
+                _session.close()
+            except Exception:
+                pass
+        _session = None
+
+        MODEL_ID = target_id
+        MODEL_CFG = new_cfg
+        VISUAL_MODEL_ONNX = MODEL_DIR / new_cfg["onnx_filename"]
+        VISUAL_MODEL_COREML = MODEL_DIR / f"{new_cfg['coreml_prefix']}.mlpackage"
+        VISUAL_MODEL_MLMODELC = MODEL_DIR / f"{new_cfg['coreml_prefix']}.mlmodelc"
+        VISUAL_MODEL = new_path
+        USE_COREML = new_use_coreml
+        NORM_MEAN = np.array(new_cfg["mean"], dtype=np.float32)
+        NORM_STD = np.array(new_cfg["std"], dtype=np.float32)
+        INPUT_SIZE = int(new_cfg["input_size"])
+        EMBEDDING_DIM = int(new_cfg["embedding_dim"])
+        MODEL_NAME = new_cfg["name"]
+
+        _session = _build_session(VISUAL_MODEL)
+
+    return {
+        "status": "ok",
+        "model_id": MODEL_ID,
+        "model": MODEL_NAME,
+        "embedding_dim": EMBEDDING_DIM,
+        "engine": "coreml" if USE_COREML else "onnx",
     }
 
 
@@ -351,7 +421,7 @@ async def embed(
                     real_in_chunk = chunk.shape[0]
                     if real_in_chunk < COMPILED_BATCH_SIZE:
                         padding_size = COMPILED_BATCH_SIZE - real_in_chunk
-                        padding = np.zeros((padding_size, 3, CLIP_SIZE, CLIP_SIZE), dtype=np.float32)
+                        padding = np.zeros((padding_size, 3, INPUT_SIZE, INPUT_SIZE), dtype=np.float32)
                         chunk = np.vstack([chunk, padding])
 
                     # print(
@@ -376,6 +446,10 @@ async def embed(
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Inference error: {exc}")
+
+    # Handle sequence outputs (e.g. DINOv2 last_hidden_state: (N, 257, 384)) by taking CLS token
+    if output.ndim == 3:
+        output = output[:, 0, :]
 
     # L2-normalise each embedding so cosine similarity = dot product
     t0 = time.time()

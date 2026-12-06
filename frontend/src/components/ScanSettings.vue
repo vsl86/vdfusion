@@ -230,8 +230,45 @@
 
     <!-- Neural Backend Configuration -->
     <div class="card mb-3">
-      <div class="card-header">Neural Backend (CLIP Vision)</div>
+      <div class="card-header">Neural Backend (Vision Embeddings)</div>
       <div class="card-body" style="display:block; padding: 16px">
+        <!-- Model Selector -->
+        <div class="setting-row" style="margin-bottom: 16px;">
+          <label style="font-weight: 500;">Vision Model</label>
+          <select v-model="settings.neural_model" class="remote-url-input" style="margin-top: 6px; width: 100%; max-width: 440px;">
+            <option value="clip-vit-b32">CLIP ViT-B/32 (Default, 512-d) — Existing Library Compatible</option>
+            <option value="dinov2-vits14">DINOv2-Small (vits14, 384-d) — Immune to Genre Noise, 2x Faster</option>
+          </select>
+          <small style="display: block; margin-top: 6px; color: var(--text-secondary);">
+            <template v-if="(settings.neural_model || 'clip-vit-b32') === 'dinov2-vits14'">
+              DINOv2-Small separates true duplicates cleanly from unrelated scenes. Recommended similarity threshold: <strong>85%–92%</strong>.
+            </template>
+            <template v-else>
+              CLIP ViT-B/32 is the classic 512-d encoder. Recommended similarity threshold: <strong>95%–96%</strong>.
+            </template>
+          </small>
+
+          <!-- DB Model Mismatch Banner + One-Click Switch -->
+          <div v-if="hasModelDbMismatch" class="impact-preview warning" style="margin-top: 10px; align-items: flex-start;">
+            <span class="impact-icon">🔄</span>
+            <div class="impact-content" style="flex: 1;">
+              <strong>Model Switch Detected ({{ localNeuralStatus.db_embedding_count }} cached embeddings from {{ localNeuralStatus.db_neural_model }})</strong>
+              <p style="margin: 4px 0 8px 0;">
+                {{ localNeuralStatus.db_neural_model }} and {{ settings.neural_model }} produce incompatible vector dimensions. File records, durations, pHashes, and ignored groups are preserved.
+              </p>
+              <label class="filter-check" style="margin-bottom: 8px;">
+                <input type="checkbox" v-model="clearEmbeddingsOnSwitch" />
+                Clear cached neural embeddings when switching (recommended)
+              </label>
+              <div>
+                <button class="action-btn primary" style="padding: 5px 14px; font-size: 0.82rem;" @click="switchModelNow" :disabled="modelSwitching">
+                  {{ modelSwitching ? 'Switching...' : (clearEmbeddingsOnSwitch ? 'Clear Cached Embeddings & Switch' : 'Switch Model') }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <!-- Apple Silicon Native CoreML Section (Visible on Mac ARM64) -->
         <div v-if="localNeuralStatus.supported" class="local-neural-section" style="margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--border-color, #e2e8f0);">
           <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
@@ -239,21 +276,21 @@
               <span style="font-size: 1.2rem;">🍏</span>
               <strong>Apple Silicon Neural Engine (CoreML/ANE)</strong>
             </div>
-            <span v-if="localNeuralStatus.model_downloaded" class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; padding: 2px 8px; border-radius: 4px; font-size: 0.8rem; font-weight: 500;">Model Ready</span>
-            <span v-else class="badge" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; padding: 2px 8px; border-radius: 4px; font-size: 0.8rem; font-weight: 500;">Model Not Downloaded</span>
+            <span v-if="selectedModelDownloaded" class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; padding: 2px 8px; border-radius: 4px; font-size: 0.8rem; font-weight: 500;">{{ selectedModelSpec.name }} Ready</span>
+            <span v-else class="badge" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; padding: 2px 8px; border-radius: 4px; font-size: 0.8rem; font-weight: 500;">{{ selectedModelSpec.name }} Not Downloaded</span>
           </div>
 
           <p style="color: var(--text-secondary); font-size: 0.875rem; margin-bottom: 12px;">
-            Runs CLIP visual embeddings directly on your Mac's Apple Neural Engine with low memory footprint (~150 MB RAM, batch size 1).
+            Runs {{ selectedModelSpec.name }} visual embeddings directly on your Mac's Apple Neural Engine with low memory footprint (batch size 1).
           </p>
 
           <!-- Model Download UI if not downloaded -->
-          <div v-if="!localNeuralStatus.model_downloaded" style="margin-top: 10px; padding: 12px; background: rgba(59, 130, 246, 0.05); border: 1px dashed rgba(59, 130, 246, 0.4); border-radius: 6px;">
+          <div v-if="!selectedModelDownloaded" style="margin-top: 10px; padding: 12px; background: rgba(59, 130, 246, 0.05); border: 1px dashed rgba(59, 130, 246, 0.4); border-radius: 6px;">
             <div style="display: flex; align-items: center; justify-content: space-between;">
               <div>
-                <strong>Download Neural Model (~155 MB)</strong>
+                <strong>Download {{ selectedModelSpec.name }} (~{{ selectedModelSpec.approx_size_mb }} MB)</strong>
                 <p style="font-size: 0.8rem; color: var(--text-secondary); margin: 2px 0 0 0;">
-                  Downloads <code>clip-vit-b32-visual_fp16_bs1.mlpackage</code> to Application Support
+                  Downloads CoreML package to Application Support
                 </p>
               </div>
               <button class="action-btn primary" style="padding: 6px 16px;" @click="startModelDownload" :disabled="downloadingModel">
@@ -470,7 +507,7 @@
 
 <script setup>
 import { ref, onMounted, computed, inject, watch, nextTick } from 'vue'
-import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, DownloadLocalNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer } from '../api'
+import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer } from '../api'
 import NumberInput from './NumberInput.vue'
 import SliderFine from './SliderFine.vue'
 import DirPicker from './DirPicker.vue'
@@ -501,6 +538,7 @@ const settings = ref({
   cleanup_orphans: false,
   neural_backend_enabled: false,
   neural_backend_url: 'http://127.0.0.1:8765',
+  neural_model: 'clip-vit-b32',
   neural_phash_gate: 60,
   local_neural_engine: false,
   local_neural_lan_server: false,
@@ -512,10 +550,55 @@ const dbStats = ref(null)
 const saveSuccess = ref(false)
 const dbActionLoading = ref(false)
 
-const localNeuralStatus = ref({ supported: false, model_downloaded: false, server_running: false, local_ips: [] })
+const localNeuralStatus = ref({ supported: false, model_downloaded: false, downloaded_models: {}, models: [], db_neural_model: 'clip-vit-b32', db_embedding_count: 0, server_running: false, local_ips: [] })
 const downloadingModel = ref(false)
 const downloadProgress = ref({ percent: 0, status: '' })
 const copiedUrl = ref('')
+const modelSwitching = ref(false)
+const clearEmbeddingsOnSwitch = ref(true)
+
+const fallbackModels = {
+  'clip-vit-b32': { id: 'clip-vit-b32', name: 'CLIP ViT-B/32', approx_size_mb: 155 },
+  'dinov2-vits14': { id: 'dinov2-vits14', name: 'DINOv2-Small (vits14)', approx_size_mb: 45 },
+}
+
+const selectedModelId = computed(() => settings.value.neural_model || 'clip-vit-b32')
+
+const selectedModelSpec = computed(() => {
+  const list = localNeuralStatus.value.models || []
+  const found = list.find(m => m.id === selectedModelId.value)
+  return found || fallbackModels[selectedModelId.value] || fallbackModels['clip-vit-b32']
+})
+
+const selectedModelDownloaded = computed(() => {
+  const map = localNeuralStatus.value.downloaded_models
+  if (map && typeof map[selectedModelId.value] === 'boolean') {
+    return map[selectedModelId.value]
+  }
+  return !!localNeuralStatus.value.model_downloaded
+})
+
+const hasModelDbMismatch = computed(() => {
+  const cnt = localNeuralStatus.value.db_embedding_count || 0
+  const dbModel = localNeuralStatus.value.db_neural_model || 'clip-vit-b32'
+  return cnt > 0 && dbModel !== selectedModelId.value
+})
+
+const switchModelNow = async () => {
+  modelSwitching.value = true
+  try {
+    await SwitchNeuralModel(selectedModelId.value, clearEmbeddingsOnSwitch.value)
+    await loadLocalNeuralStatus()
+    if (baseSettings.value) {
+      baseSettings.value.neural_model = selectedModelId.value
+    }
+    emit('results-changed')
+  } catch (e) {
+    alert(`Failed to switch model: ${e.message}`)
+  } finally {
+    modelSwitching.value = false
+  }
+}
 
 const pickerVisible = ref(false)
 const pickerType = ref('include') // 'include' or 'exclude'
@@ -597,7 +680,7 @@ const startModelDownload = async () => {
   downloadingModel.value = true
   downloadProgress.value = { percent: 0, status: 'Starting download...' }
   try {
-    await DownloadLocalNeuralModel()
+    await DownloadLocalNeuralModel(selectedModelId.value)
     const interval = setInterval(async () => {
       const st = await GetLocalNeuralStatus()
       if (st?.download_progress) {

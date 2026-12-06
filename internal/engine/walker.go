@@ -64,6 +64,21 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 		log.Printf("Walker: started neural batch embedder")
 	}
 
+	if (w.neuralClient != nil || w.neuralBatchEmbedder != nil) && w.db != nil {
+		targetModel := cfg.NeuralModel
+		if targetModel == "" {
+			targetModel = neural.DefaultModelID
+		}
+		dbModel := w.db.GetNeuralModel()
+		if dbModel != targetModel {
+			if cnt, err := w.db.GetNeuralEmbeddingCount(); err == nil && cnt == 0 {
+				_ = w.db.SetNeuralModel(targetModel)
+			} else {
+				log.Printf("Walker: WARNING — DB neural model (%s) differs from configured model (%s); clear cached embeddings in Settings to avoid mixing dimensions", dbModel, targetModel)
+			}
+		}
+	}
+
 	var allFiles []string
 	var mu sync.Mutex
 	var discoveryWg sync.WaitGroup

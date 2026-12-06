@@ -358,6 +358,45 @@ func TestResetClearsEmbeddings(t *testing.T) {
 	}
 }
 
+func TestNeuralModelTrackingAndClear(t *testing.T) {
+	d := openTestDB(t)
+
+	// Default model for legacy/new DBs is clip-vit-b32
+	if got := d.GetNeuralModel(); got != neural.DefaultModelID {
+		t.Fatalf("expected default model %q, got %q", neural.DefaultModelID, got)
+	}
+
+	if err := d.UpsertFileWithNeural("/keep.mp4", 100, 1, 10, 1920, 1080, []uint64{0x1234}, "h264", 0, 0, nil, neural.PackEmbeddings([][]float32{{1, 2, 3}})); err != nil {
+		t.Fatal(err)
+	}
+
+	cnt, err := d.GetNeuralEmbeddingCount()
+	if err != nil || cnt != 1 {
+		t.Fatalf("expected embedding count 1, got %d (err=%v)", cnt, err)
+	}
+
+	if err := d.ClearNeuralEmbeddings(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetNeuralModel(neural.ModelDINOv2Small); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := d.GetNeuralModel(); got != neural.ModelDINOv2Small {
+		t.Fatalf("expected model %q, got %q", neural.ModelDINOv2Small, got)
+	}
+	cnt, err = d.GetNeuralEmbeddingCount()
+	if err != nil || cnt != 0 {
+		t.Fatalf("expected embedding count 0 after clear, got %d (err=%v)", cnt, err)
+	}
+
+	// File record & pHash must be preserved!
+	all, err := d.GetAllFiles()
+	if err != nil || len(all) != 1 || len(all[0].PHashV2s) != 1 || all[0].PHashV2s[0] != 0x1234 {
+		t.Fatalf("expected file and pHash preserved after ClearNeuralEmbeddings, got %+v (err=%v)", all, err)
+	}
+}
+
 func TestGetStatsMaxThumbnails(t *testing.T) {
 	d := openTestDB(t)
 
