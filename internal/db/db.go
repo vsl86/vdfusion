@@ -1373,12 +1373,15 @@ func (d *Database) GetStats() (map[string]any, error) {
 		return nil, err
 	}
 
+	embCounts, _ := d.GetNeuralEmbeddingCountsByModel()
+
 	return map[string]any{
 		"total_files":      totalFiles,
 		"total_size":       totalSize,
 		"total_duration":   totalDuration,
 		"suspicious_count": suspiciousCount,
 		"max_thumbnails":   maxHashes,
+		"embedding_counts": embCounts,
 	}, nil
 }
 

@@ -218,10 +218,8 @@ type LocalNeuralStatus struct {
 	DownloadProgress neural.DownloadProgress `json:"download_progress"`
 	Models           []neural.ModelSpec      `json:"models"`
 	DownloadedModels map[string]bool         `json:"downloaded_models"`
-	ActiveModel       string                  `json:"active_model"`
-	DBNeuralModel     string                  `json:"db_neural_model"`
-	DBEmbeddingCount  int                     `json:"db_embedding_count"`
-	DBEmbeddingCounts map[string]int          `json:"db_embedding_counts"`
+	ActiveModel      string                  `json:"active_model"`
+	DBNeuralModel    string                  `json:"db_neural_model"`
 }
 
 func (a *App) GetLocalNeuralStatus() LocalNeuralStatus {
@@ -237,27 +235,21 @@ func (a *App) GetLocalNeuralStatus() LocalNeuralStatus {
 		downloadedMap[spec.ID] = neural.IsModelDownloadedFor(spec.ID)
 	}
 	dbModel := neural.DefaultModelID
-	dbCount := 0
-	var dbCounts map[string]int
 	if a.db != nil {
 		dbModel = a.db.GetNeuralModel()
-		dbCounts, _ = a.db.GetNeuralEmbeddingCountsByModel()
-		dbCount = dbCounts[activeModel]
 	}
 	return LocalNeuralStatus{
-		Supported:         supported,
-		ModelDownloaded:   neural.IsModelDownloadedFor(activeModel),
-		ModelPath:         neural.GetModelPathFor(activeModel),
-		ServerRunning:     neural.IsServerRunning(),
-		ServerAddr:        neural.GetServerAddr(),
-		LocalIPs:          neural.GetLocalIPs(),
-		DownloadProgress:  neural.GetDownloadProgress(),
-		Models:            neural.ListModelSpecs(),
-		DownloadedModels:  downloadedMap,
-		ActiveModel:       activeModel,
-		DBNeuralModel:     dbModel,
-		DBEmbeddingCount:  dbCount,
-		DBEmbeddingCounts: dbCounts,
+		Supported:        supported,
+		ModelDownloaded:  neural.IsModelDownloadedFor(activeModel),
+		ModelPath:        neural.GetModelPathFor(activeModel),
+		ServerRunning:    neural.IsServerRunning(),
+		ServerAddr:       neural.GetServerAddr(),
+		LocalIPs:         neural.GetLocalIPs(),
+		DownloadProgress: neural.GetDownloadProgress(),
+		Models:           neural.ListModelSpecs(),
+		DownloadedModels: downloadedMap,
+		ActiveModel:      activeModel,
+		DBNeuralModel:    dbModel,
 	}
 }
 

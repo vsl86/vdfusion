@@ -809,27 +809,21 @@ func (s *Server) handleGetLocalNeuralStatus(w http.ResponseWriter, r *http.Reque
 		downloadedMap[spec.ID] = neural.IsModelDownloadedFor(spec.ID)
 	}
 	dbModel := neural.DefaultModelID
-	dbCount := 0
-	var dbCounts map[string]int
 	if s.db != nil {
 		dbModel = s.db.GetNeuralModel()
-		dbCounts, _ = s.db.GetNeuralEmbeddingCountsByModel()
-		dbCount = dbCounts[activeModel]
 	}
 	status := map[string]any{
-		"supported":           supported,
-		"model_downloaded":    neural.IsModelDownloadedFor(activeModel),
-		"model_path":          neural.GetModelPathFor(activeModel),
-		"server_running":      neural.IsServerRunning(),
-		"server_addr":         neural.GetServerAddr(),
-		"local_ips":           neural.GetLocalIPs(),
-		"download_progress":   neural.GetDownloadProgress(),
-		"models":              neural.ListModelSpecs(),
-		"downloaded_models":   downloadedMap,
-		"active_model":        activeModel,
-		"db_neural_model":     dbModel,
-		"db_embedding_count":  dbCount,
-		"db_embedding_counts": dbCounts,
+		"supported":         supported,
+		"model_downloaded":  neural.IsModelDownloadedFor(activeModel),
+		"model_path":        neural.GetModelPathFor(activeModel),
+		"server_running":    neural.IsServerRunning(),
+		"server_addr":       neural.GetServerAddr(),
+		"local_ips":         neural.GetLocalIPs(),
+		"download_progress": neural.GetDownloadProgress(),
+		"models":            neural.ListModelSpecs(),
+		"downloaded_models": downloadedMap,
+		"active_model":      activeModel,
+		"db_neural_model":   dbModel,
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(status)

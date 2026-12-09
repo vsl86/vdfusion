@@ -100,6 +100,17 @@
                     <div class="stat-label">Total Playtime</div>
                   </div>
                 </div>
+                <div class="summary-stats" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border, rgba(255,255,255,0.08));">
+                  <div class="stat-item">
+                    <div class="stat-value">{{ (stats.embedding_counts?.['clip-vit-b32'] ?? 0).toLocaleString() }}</div>
+                    <div class="stat-label">CLIP ViT-B/32</div>
+                  </div>
+                  <div class="stat-divider"></div>
+                  <div class="stat-item">
+                    <div class="stat-value">{{ (stats.embedding_counts?.['dinov2-vits14'] ?? 0).toLocaleString() }}</div>
+                    <div class="stat-label">DINOv2-Small</div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -243,7 +254,7 @@
 
       <!-- Settings Tab -->
       <div v-show="activeTab === 'settings'">
-        <ScanSettings ref="mainSettingsRef" :compact="false" />
+        <ScanSettings ref="mainSettingsRef" :compact="false" @results-changed="fetchStats" />
       </div>
     </div>
 
@@ -368,7 +379,8 @@ const stats = ref({
   total_files: 0,
   total_size: 0,
   total_duration: 0,
-  suspicious_count: 0
+  suspicious_count: 0,
+  embedding_counts: {}
 })
 
 const lastScanStats = ref({

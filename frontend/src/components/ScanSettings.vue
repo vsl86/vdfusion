@@ -248,18 +248,6 @@
             </template>
           </small>
 
-          <!-- Per-Model Cached Embeddings Info (Side-by-Side Storage) -->
-          <div class="impact-preview" style="margin-top: 10px; align-items: flex-start;">
-            <span class="impact-icon">💾</span>
-            <div class="impact-content" style="flex: 1;">
-              <strong>Side-by-Side Embedding Cache</strong>
-              <p style="margin: 4px 0 0 0;">
-                CLIP ViT-B/32: <strong>{{ modelCacheCounts['clip-vit-b32'] ?? 0 }}</strong> files ·
-                DINOv2-Small: <strong>{{ modelCacheCounts['dinov2-vits14'] ?? 0 }}</strong> files.
-                Both models are stored separately in your database so you can switch and compare results without re-scanning.
-              </p>
-            </div>
-          </div>
         </div>
 
         <!-- Apple Silicon Native CoreML Section (Visible on Mac ARM64) -->
@@ -500,7 +488,7 @@
 
 <script setup>
 import { ref, onMounted, computed, inject, watch, nextTick } from 'vue'
-import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, GetServerNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer } from '../api'
+import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer } from '../api'
 import NumberInput from './NumberInput.vue'
 import SliderFine from './SliderFine.vue'
 import DirPicker from './DirPicker.vue'
@@ -570,9 +558,6 @@ const selectedModelDownloaded = computed(() => {
   }
   return !!localNeuralStatus.value.model_downloaded
 })
-
-const serverNeuralStatus = ref({ db_embedding_counts: {}, db_neural_model: 'clip-vit-b32' })
-const modelCacheCounts = computed(() => serverNeuralStatus.value.db_embedding_counts || localNeuralStatus.value.db_embedding_counts || {})
 
 const switchModelNow = async () => {
   modelSwitching.value = true
@@ -658,8 +643,6 @@ const testNeuralBackendConnection = async () => {
 
 const loadLocalNeuralStatus = async () => {
   try {
-    // Only fetch both when running in Wails Remote Mode (local Mac ANE + remote NAS DB).
-    // In browser or local desktop mode, both hit the same backend.
     const st = await GetLocalNeuralStatus()
     if (st) {
       localNeuralStatus.value = st
@@ -667,14 +650,6 @@ const loadLocalNeuralStatus = async () => {
         downloadingModel.value = true
         downloadProgress.value = st.download_progress
       }
-      if (!(isWails && isRemote.value)) {
-        serverNeuralStatus.value = st
-        return
-      }
-    }
-    const srv = await GetServerNeuralStatus().catch(() => null)
-    if (srv) {
-      serverNeuralStatus.value = srv
     }
   } catch (e) { }
 }
@@ -992,6 +967,7 @@ const resetDB = async () => {
     try {
       await ResetDB()
       await refresh()
+      emit('results-changed')
       showModal({ title: 'Reset Successful', message: 'Database has been cleared.', type: 'alert' })
     } catch (e) {
       showModal({ title: 'Reset Failed', message: String(e), type: 'alert' })
@@ -1005,6 +981,7 @@ const cleanupDB = async () => {
   try {
     const res = await CleanupDB()
     await refresh()
+    emit('results-changed')
     showModal({
       title: 'Cleanup Complete',
       message: `${res.removed_count} orphaned entries removed from the database.`,
