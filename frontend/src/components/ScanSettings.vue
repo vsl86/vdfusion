@@ -236,8 +236,8 @@
         <div class="setting-row" style="margin-bottom: 16px;">
           <label style="font-weight: 500;">Vision Model</label>
           <select v-model="settings.neural_model" class="remote-url-input" style="margin-top: 6px; width: 100%; max-width: 440px;">
-            <option value="clip-vit-b32">CLIP ViT-B/32 (Default, 512-d) — Existing Library Compatible</option>
-            <option value="dinov2-vits14">DINOv2-Small (vits14, 384-d) — Immune to Genre Noise, 2x Faster</option>
+            <option value="clip-vit-b32">CLIP ViT-B/32 (Default, 512-d)</option>
+            <option value="dinov2-vits14">DINOv2 (vits14, 384-d)</option>
           </select>
           <small style="display: block; margin-top: 6px; color: var(--text-secondary);">
             <template v-if="(settings.neural_model || 'clip-vit-b32') === 'dinov2-vits14'">
@@ -309,7 +309,7 @@
                 LAN Offloading Active
               </div>
               <p style="font-size: 0.8rem; color: var(--text-secondary); margin: 0 0 8px 0;">
-                Your remote VDFusion instance (NAS, Linux server, CasaOS) can use this Mac's Neural Engine:
+                Your remote VDFusion instance can use this Mac's Neural Engine:
               </p>
               <div v-for="ip in (localNeuralStatus.local_ips || [])" :key="ip" style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap;">
                 <code style="background: rgba(0,0,0,0.06); padding: 2px 6px; border-radius: 4px;">http://{{ ip }}:{{ settings.local_neural_port || 8765 }}</code>
@@ -366,7 +366,7 @@
             <div class="filter-row" style="margin-top: 0; margin-bottom: 8px;">
               <span style="font-weight: 500;">pHash Pre-Filter Gate</span>
             </div>
-            <SliderFine v-model="settings.neural_phash_gate" :min="0" :max="90" :step="1" :decimals="0" suffix="%" />
+            <SliderFine v-model="settings.neural_phash_gate" :min="40" :max="99" :step="1" :decimals="0" suffix="%" />
             <small style="display: block; margin-top: 6px; color: var(--text-secondary);">
               Minimum pHash similarity required before running deep neural comparison (default 60%).
             </small>

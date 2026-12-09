@@ -68,8 +68,9 @@ async function ensureSessionSynced() {
             }
             const dbInfo = await GetDebugInfo();
             const instId = dbInfo.instance_id || 'default';
-            console.log(`RxDB: Starting session sync for ${instId}`);
-            await syncSession(instId);
+            const sessionKey = dbInfo.boot_id ? `${instId}:${dbInfo.boot_id}` : instId;
+            console.log(`RxDB: Starting session sync for ${sessionKey}`);
+            await syncSession(sessionKey);
         } catch (e) {
             console.error('RxDB: Failed to sync session', e);
             sessionSyncPromise = null; // Allow retry

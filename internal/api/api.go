@@ -613,6 +613,7 @@ func (s *Server) handleGetDebugInfo(w http.ResponseWriter, r *http.Request) {
 
 	info := map[string]any{
 		"instance_id": instanceID,
+		"boot_id":     version.BootID,
 		"version":     version.Version,
 		"commit":      version.Commit,
 		"os":          goruntime.GOOS,

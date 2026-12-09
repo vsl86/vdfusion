@@ -23,6 +23,7 @@ import (
 	"vdfusion/internal/neural"
 	"vdfusion/internal/syslog"
 	"vdfusion/internal/utils"
+	"vdfusion/internal/version"
 )
 
 type App struct {
@@ -758,6 +759,7 @@ func (a *App) GetDebugInfo() map[string]any {
 
 	return map[string]any{
 		"instance_id": instanceID,
+		"boot_id":     version.BootID,
 		"version":     AppVersion,
 		"os":          goruntime.GOOS,
 		"arch":        goruntime.GOARCH,
