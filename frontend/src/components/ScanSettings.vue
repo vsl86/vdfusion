@@ -658,17 +658,21 @@ const testNeuralBackendConnection = async () => {
 
 const loadLocalNeuralStatus = async () => {
   try {
-    const [st, srv] = await Promise.all([
-      GetLocalNeuralStatus(),
-      GetServerNeuralStatus().catch(() => null)
-    ])
+    // Only fetch both when running in Wails Remote Mode (local Mac ANE + remote NAS DB).
+    // In browser or local desktop mode, both hit the same backend.
+    const st = await GetLocalNeuralStatus()
     if (st) {
       localNeuralStatus.value = st
       if (st.download_progress?.active) {
         downloadingModel.value = true
         downloadProgress.value = st.download_progress
       }
+      if (!(isWails && isRemote.value)) {
+        serverNeuralStatus.value = st
+        return
+      }
     }
+    const srv = await GetServerNeuralStatus().catch(() => null)
     if (srv) {
       serverNeuralStatus.value = srv
     }
@@ -941,17 +945,13 @@ const save = async () => {
       }
     } catch (e) {}
 
-    await loadLocalNeuralStatus()
-    if (neuralTestResult.value && settings.value.neural_backend_url) {
-      await testNeuralBackendConnection()
-    }
-
     baseSettings.value = JSON.parse(JSON.stringify(settings.value))
     saveSuccess.value = true
-    try {
-      const stats = await GetStats()
-      if (stats) dbStats.value = stats
-    } catch (e) {}
+    loadLocalNeuralStatus()
+    if (neuralTestResult.value && settings.value.neural_backend_url) {
+      testNeuralBackendConnection()
+    }
+    GetStats().then(stats => { if (stats) dbStats.value = stats }).catch(() => {})
     setTimeout(() => {
       saveSuccess.value = false
     }, 2000)

@@ -59,10 +59,19 @@ type IgnoredGroup struct {
 }
 
 type Database struct {
-	conn        *sql.DB
-	path        string
-	modelMu     sync.RWMutex
-	activeModel string
+	conn         *sql.DB
+	path         string
+	modelMu      sync.RWMutex
+	activeModel  string
+	countsMu     sync.RWMutex
+	cachedCounts map[string]int
+	countsValid  bool
+}
+
+func (d *Database) invalidateEmbeddingCounts() {
+	d.countsMu.Lock()
+	d.countsValid = false
+	d.countsMu.Unlock()
 }
 
 func New(path string) (*Database, error) {
@@ -529,7 +538,11 @@ func (d *Database) storeNeuralEmbeddingsByID(fileID int64, packed []byte) error 
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateEmbeddingCounts()
+	return nil
 }
 
 // deleteNeuralEmbeddingsByID removes all frame embeddings and centroid for a file across all models.
@@ -543,6 +556,7 @@ func (d *Database) deleteNeuralEmbeddingsByID(fileID int64) error {
 			return err
 		}
 	}
+	d.invalidateEmbeddingCounts()
 	return nil
 }
 
@@ -815,20 +829,43 @@ func (d *Database) GetNeuralEmbeddingCount() (int, error) {
 
 // GetNeuralEmbeddingCountsByModel returns the number of distinct files with cached embeddings per model ID.
 func (d *Database) GetNeuralEmbeddingCountsByModel() (map[string]int, error) {
+	d.countsMu.RLock()
+	if d.countsValid && d.cachedCounts != nil {
+		cp := make(map[string]int, len(d.cachedCounts))
+		for k, v := range d.cachedCounts {
+			cp[k] = v
+		}
+		d.countsMu.RUnlock()
+		return cp, nil
+	}
+	d.countsMu.RUnlock()
+
 	res := make(map[string]int)
 	for _, spec := range neural.ListModelSpecs() {
 		var count int
 		var err error
 		if spec.ID == neural.DefaultModelID {
-			err = d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s WHERE dataset_id NOT LIKE '%%:%%'", embeddingsShadowTable)).Scan(&count)
+			// Default model uses numeric dataset_id ("1", "2", ...); digits '0'..'9' all sort before ':'.
+			err = d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s WHERE dataset_id >= '0' AND dataset_id < ':'", embeddingsShadowTable)).Scan(&count)
 		} else {
-			err = d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s WHERE dataset_id LIKE ?", embeddingsShadowTable), spec.ID+":%").Scan(&count)
+			prefix := spec.ID + ":"
+			prefixEnd := spec.ID + ";" // ';' is ASCII ':' + 1
+			err = d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s WHERE dataset_id >= ? AND dataset_id < ?", embeddingsShadowTable), prefix, prefixEnd).Scan(&count)
 		}
 		if err != nil {
 			return nil, err
 		}
 		res[spec.ID] = count
 	}
+
+	d.countsMu.Lock()
+	d.cachedCounts = make(map[string]int, len(res))
+	for k, v := range res {
+		d.cachedCounts[k] = v
+	}
+	d.countsValid = true
+	d.countsMu.Unlock()
+
 	return res, nil
 }
 
@@ -851,7 +888,11 @@ func (d *Database) ClearNeuralEmbeddings() error {
 	if _, err := tx.Exec(`DELETE FROM vector_storage`); err != nil {
 		return fmt.Errorf("clear vector_storage: %w", err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateEmbeddingCounts()
+	return nil
 }
 
 func packHashes(hashes []uint64) []byte {
@@ -1056,7 +1097,11 @@ func (d *Database) AddIgnoredGroup(label string, identifierHashes []string) erro
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	d.invalidateEmbeddingCounts()
+	return nil
 }
 
 func (d *Database) GetIgnoredGroups() ([]IgnoredGroup, error) {
@@ -1344,8 +1389,11 @@ func (d *Database) Reset() error {
 	if _, err := d.conn.Exec(`DELETE FROM vector_storage`); err != nil {
 		return err
 	}
-	_, err := d.conn.Exec("DELETE FROM files")
-	return err
+	if _, err := d.conn.Exec("DELETE FROM files"); err != nil {
+		return err
+	}
+	d.invalidateEmbeddingCounts()
+	return nil
 }
 
 func (d *Database) Cleanup() (int, error) {
