@@ -7,7 +7,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Build Go Backend
-FROM golang:1.26-alpine AS go-builder
+FROM golang:1.26-alpine3.23 AS go-builder
 RUN apk add --no-cache build-base pkgconfig ffmpeg-dev
 WORKDIR /app
 COPY go.mod go.sum ./
