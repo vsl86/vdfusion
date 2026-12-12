@@ -613,6 +613,22 @@ func (a *App) SaveLogToFile(content string) error {
 	return os.WriteFile(path, []byte(content), 0644)
 }
 
+func (a *App) SaveSuspiciousFiles(content string) error {
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Save Suspicious Files List",
+		DefaultFilename: "suspicious_files.txt",
+		Filters:         []runtime.FileFilter{{DisplayName: "Text Files", Pattern: "*.txt"}},
+	})
+	if err != nil {
+		return err
+	}
+	if path == "" {
+		return nil // Canceled
+	}
+
+	return os.WriteFile(path, []byte(content), 0644)
+}
+
 func (a *App) ExportDB() error {
 	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
 		Title:           "Export Database",

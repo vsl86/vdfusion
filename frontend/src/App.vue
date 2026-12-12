@@ -281,7 +281,7 @@
 <script setup>
 import { ref, onMounted, watch, watchEffect } from 'vue'
 import AccessKeyGate from './components/AccessKeyGate.vue'
-import { StartScan, StopScan, EventsOn, GetScanStatus, GetSuspiciousFiles, GetStats, CheckDependencies, DownloadDependencies, getConnectionConfig, GetDebugInfo, GetResults } from './api'
+import { StartScan, StopScan, EventsOn, GetScanStatus, GetSuspiciousFiles, GetStats, CheckDependencies, DownloadDependencies, getConnectionConfig, GetDebugInfo, GetResults, SaveSuspiciousFiles } from './api'
 
 import ScanSettings from './components/ScanSettings.vue'
 import Logo from './components/Logo.vue'
@@ -762,7 +762,7 @@ const rescan = async () => {
   startScan()
 }
 
-const saveSuspiciousList = () => {
+const saveSuspiciousList = async () => {
   const lines = suspiciousFiles.value.map(f => {
     const warns = f.warnings.map(w => {
       let line = `  Warning: ${w.message}`
@@ -772,13 +772,7 @@ const saveSuspiciousList = () => {
     return `${f.path}\n${warns.join('\n')}`
   })
   const text = `Suspicious Files Report\n${'='.repeat(40)}\n\n${lines.join('\n\n')}\n`
-  const blob = new Blob([text], { type: 'text/plain' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = 'suspicious_files.txt'
-  a.click()
-  URL.revokeObjectURL(url)
+  await SaveSuspiciousFiles(text)
 }
 
 const copyToClipboard = (text) => {

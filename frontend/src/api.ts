@@ -625,13 +625,29 @@ export async function ExportDB(): Promise<void> {
 }
 
 export async function SaveLogToFile(content: string): Promise<void> {
-    if (isWails) return WailsApp.SaveLogToFile(content);
+    if (isWailsApp && window.go?.main?.App?.SaveLogToFile) {
+        return window.go.main.App.SaveLogToFile(content);
+    }
     // Web fallback: download as blob
     const blob = new Blob([content], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `vdfusion_logs_${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+}
+
+export async function SaveSuspiciousFiles(content: string): Promise<void> {
+    if (isWailsApp && window.go?.main?.App?.SaveSuspiciousFiles) {
+        return window.go.main.App.SaveSuspiciousFiles(content);
+    }
+    // Web fallback: download as blob
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'suspicious_files.txt';
     a.click();
     URL.revokeObjectURL(url);
 }
