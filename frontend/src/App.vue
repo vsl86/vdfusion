@@ -772,7 +772,11 @@ const saveSuspiciousList = async () => {
     return `${f.path}\n${warns.join('\n')}`
   })
   const text = `Suspicious Files Report\n${'='.repeat(40)}\n\n${lines.join('\n\n')}\n`
-  await SaveSuspiciousFiles(text)
+  try {
+    await SaveSuspiciousFiles(text)
+  } catch (e) {
+    console.error('Failed to save suspicious files list:', e)
+  }
 }
 
 const copyToClipboard = (text) => {
