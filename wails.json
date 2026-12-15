@@ -23,5 +23,5 @@
       "icon": "build/appicon.png"
     }
   },
-  "post:build": "codesign --force --deep --sign - build/bin/VDFusion.app"
+  "post:build": "codesign --force --deep --entitlements build/darwin/entitlements.plist --sign - build/bin/VDFusion.app"
 }

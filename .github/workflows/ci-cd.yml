@@ -267,6 +267,14 @@ jobs:
             codesign --force --options runtime --entitlements build/darwin/entitlements.plist --sign "Developer ID Application" --deep "$APP_PATH"
           done
 
+      - name: Ad-Hoc Code Sign (macOS)
+        if: steps.secrets-check.outputs.has_cert != 'true'
+        run: |
+          for APP_PATH in build/bin/*.app; do
+            echo "Ad-hoc signing $APP_PATH with entitlements"
+            codesign --force --deep --entitlements build/darwin/entitlements.plist --sign - "$APP_PATH"
+          done
+
       - name: Create DMG (macOS)
         run: |
           for APP_PATH in build/bin/*.app; do
