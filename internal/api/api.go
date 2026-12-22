@@ -95,6 +95,7 @@ func (s *Server) setupRoutes() {
 		r.Post("/db/reset", s.handleResetDB)
 		r.Post("/db/cleanup", s.handleCleanupDB)
 		r.Post("/db/purge-blacklist", s.handlePurgeBlacklist)
+		r.Post("/db/reset-settings", s.handleResetSettings)
 		r.Get("/fs/ls", s.handleListDirs)
 		r.Get("/suspicious-files", s.handleGetSuspiciousFiles)
 		r.Get("/stats", s.handleGetStats)
@@ -403,18 +404,37 @@ func (s *Server) handleDeleteFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only forget files that are really gone: a failed delete must stay in the DB and the results.
+	var deleted, failed []string
 	for _, p := range body.Paths {
-		if err := os.Remove(p); err == nil {
-			s.hub.BroadcastLog("info", "Deleted file: "+p)
-		} else {
+		err := os.Remove(p)
+		if err != nil && !os.IsNotExist(err) {
 			s.hub.BroadcastLog("warning", fmt.Sprintf("Failed to delete %s: %v", p, err))
+			failed = append(failed, fmt.Sprintf("%s (%v)", filepath.Base(p), err))
+			continue
 		}
-		s.db.DeleteFile(p)
+		if err == nil {
+			s.hub.BroadcastLog("info", "Deleted file: "+p)
+		}
+		if dbErr := s.db.DeleteFile(p); dbErr != nil {
+			log.Printf("DB delete failed for %s: %v", p, dbErr)
+		}
+		deleted = append(deleted, p)
 	}
-	s.resultsManager.RemoveFiles(body.Paths)
+	s.resultsManager.RemoveFiles(deleted)
 	s.hub.BroadcastResultsUpdated("deleted", s.resultsManager.Count())
 
-	w.WriteHeader(http.StatusOK)
+	if len(failed) > 0 {
+		shown := failed
+		if len(shown) > 3 {
+			shown = append(shown[:3:3], fmt.Sprintf("and %d more", len(failed)-3))
+		}
+		s.jsonError(w, fmt.Sprintf("failed to delete %d of %d file(s): %s", len(failed), len(body.Paths), strings.Join(shown, "; ")), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int{"deleted": len(deleted)})
 }
 
 func (s *Server) handleRenameFile(w http.ResponseWriter, r *http.Request) {
@@ -548,6 +568,18 @@ func (s *Server) handleCleanupDB(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	s.hub.BroadcastLog("info", fmt.Sprintf("Manual DB Cleanup: Removed %d orphaned records", removed))
 	json.NewEncoder(w).Encode(map[string]int{"removed_count": removed})
+}
+
+func (s *Server) handleResetSettings(w http.ResponseWriter, r *http.Request) {
+	if err := s.settings.Reset(); err != nil {
+		s.jsonError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// Defaults disable the neural backend, so drop any client wired from the old settings.
+	s.scanner.SetNeuralClient(nil)
+	s.hub.BroadcastLog("info", "Settings reset to defaults")
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(s.settings.Get())
 }
 
 func (s *Server) handlePurgeBlacklist(w http.ResponseWriter, r *http.Request) {
