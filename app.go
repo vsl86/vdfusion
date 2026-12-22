@@ -615,21 +615,8 @@ func (a *App) ExportDB() error {
 		return nil // Canceled
 	}
 
-	srcFile, err := os.Open(a.db.GetPath())
-	if err != nil {
-		return fmt.Errorf("failed to open current database: %v", err)
-	}
-	defer srcFile.Close()
-
-	destFile, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("failed to create export file: %v", err)
-	}
-	defer destFile.Close()
-
-	_, err = io.Copy(destFile, srcFile)
-	if err != nil {
-		return fmt.Errorf("failed to copy database: %v", err)
+	if err := a.db.ExportTo(path); err != nil {
+		return fmt.Errorf("failed to export database: %v", err)
 	}
 	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"vdfusion/internal/neural"
 
@@ -45,10 +46,18 @@ type FileRecord struct {
 	NeuralEmbeddings [][]float32 // L2-normalised CLIP ViT-B/32 embeddings, one per frame
 }
 
-func (r FileRecord) GetIdentifierHash() string {
-	input := fmt.Sprintf("%d_%d", r.Size, r.Modified)
-	hash := sha256.Sum256([]byte(input))
+func identifierHashFor(size, modified int64) string {
+	hash := sha256.Sum256([]byte(fmt.Sprintf("%d_%d", size, modified)))
 	return strings.ToUpper(hex.EncodeToString(hash[:]))
+}
+
+// GetIdentifierHash returns the cached hash loaded from the DB when present,
+// otherwise computes it from size and mtime.
+func (r FileRecord) GetIdentifierHash() string {
+	if r.IdentifierHash != "" {
+		return r.IdentifierHash
+	}
+	return identifierHashFor(r.Size, r.Modified)
 }
 
 type IgnoredGroup struct {
@@ -140,6 +149,16 @@ func (d *Database) Close() error {
 	return d.conn.Close()
 }
 
+// ExportTo writes a consistent snapshot of the database to dest. Copying the
+// file directly would miss WAL-resident commits.
+func (d *Database) ExportTo(dest string) error {
+	if err := os.Remove(dest); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	_, err := d.conn.Exec("VACUUM INTO ?", dest)
+	return err
+}
+
 func (d *Database) GetPath() string {
 	return d.path
 }
@@ -208,16 +227,19 @@ func (d *Database) migrate() error {
 		fmt.Printf("DB: Backfilling %d identifier hashes...\n", missingCount)
 		rows, err := d.conn.Query("SELECT id, size, modified FROM files WHERE identifier_hash IS NULL OR identifier_hash = ''")
 		if err == nil {
-			defer rows.Close()
+			// The pool has a single connection: drain and close the cursor before
+			// issuing UPDATEs, otherwise they block forever waiting for it.
+			type pending struct{ id, size, mod int64 }
+			var todo []pending
 			for rows.Next() {
-				var id int64
-				var size, mod int64
-				if err := rows.Scan(&id, &size, &mod); err == nil {
-					input := fmt.Sprintf("%d_%d", size, mod)
-					hash := sha256.Sum256([]byte(input))
-					hashStr := strings.ToUpper(hex.EncodeToString(hash[:]))
-					_, _ = d.conn.Exec("UPDATE files SET identifier_hash = ? WHERE id = ?", hashStr, id)
+				var p pending
+				if err := rows.Scan(&p.id, &p.size, &p.mod); err == nil {
+					todo = append(todo, p)
 				}
+			}
+			rows.Close()
+			for _, p := range todo {
+				_, _ = d.conn.Exec("UPDATE files SET identifier_hash = ? WHERE id = ?", identifierHashFor(p.size, p.mod), p.id)
 			}
 		}
 	}
@@ -975,11 +997,10 @@ func (d *Database) upsertFile(path string, size int64, modified int64, duration 
 		codec = excluded.codec,
 		bitrate = excluded.bitrate,
 		fps = excluded.fps,
-		warnings = excluded.warnings;
+		warnings = excluded.warnings,
+		identifier_hash = excluded.identifier_hash;
 	`
-	input := fmt.Sprintf("%d_%d", size, modified)
-	hash := sha256.Sum256([]byte(input))
-	hashStr := strings.ToUpper(hex.EncodeToString(hash[:]))
+	hashStr := identifierHashFor(size, modified)
 
 	return d.withRetry(func() error {
 		if _, err := d.conn.Exec(query, path, size, modified, duration, width, height, packed, codec, bitrate, fps, warningsJSON, hashStr); err != nil {
@@ -1309,11 +1330,12 @@ func (d *Database) queryFilesByPrefixesWithCondition(prefixes []string) ([]FileR
 	var conditions []string
 	var args []any
 	for _, p := range prefixes {
-		conditions = append(conditions, "f.path LIKE ?")
 		if !strings.HasSuffix(p, string(os.PathSeparator)) {
 			p += string(os.PathSeparator)
 		}
-		args = append(args, p+"%")
+		// substr instead of LIKE: LIKE treats _ and % as wildcards and is case-insensitive for ASCII.
+		conditions = append(conditions, "substr(f.path, 1, ?) = ?")
+		args = append(args, utf8.RuneCountInString(p), p)
 	}
 	cond := strings.Join(conditions, " OR ")
 

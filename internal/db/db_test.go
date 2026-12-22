@@ -1,9 +1,11 @@
 package db
 
 import (
+	"database/sql"
 	"math"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"vdfusion/internal/neural"
 
@@ -480,5 +482,105 @@ func TestGetStatsMaxThumbnails(t *testing.T) {
 	}
 	if maxT, ok := stats["max_thumbnails"].(int); !ok || maxT != 21 {
 		t.Fatalf("expected max_thumbnails = 21, got %v", stats["max_thumbnails"])
+	}
+}
+
+func TestLegacyIdentifierHashBackfillDoesNotDeadlock(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "legacy.db")
+	raw, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE files(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE, size INTEGER, modified INTEGER, duration REAL, phashes BLOB, codec TEXT, bitrate INTEGER, fps REAL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO files(path,size,modified,duration,codec,bitrate,fps) VALUES('/a.mp4',1,2,3,'h264',0,0),('/b.mp4',4,5,6,'h264',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	type result struct {
+		d   *Database
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		d, err := New(p)
+		done <- result{d, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		defer r.d.Close()
+		recs, err := r.d.GetAllFiles()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rec := range recs {
+			if rec.IdentifierHash == "" {
+				t.Errorf("%s: identifier_hash not backfilled", rec.Path)
+			}
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("New() deadlocked on legacy identifier_hash backfill")
+	}
+}
+
+func TestUpsertRefreshesIdentifierHash(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.UpsertFile("/v/a.mp4", 1, 2, 10, 0, 0, []uint64{1}, "h264", 0, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpsertFile("/v/a.mp4", 5, 6, 10, 0, 0, []uint64{1}, "h264", 0, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.GetFileByPath("/v/a.mp4")
+	if err != nil || r == nil {
+		t.Fatalf("GetFileByPath: %v", err)
+	}
+	if r.IdentifierHash != r.GetIdentifierHash() {
+		t.Errorf("stored identifier_hash %q is stale; expected %q", r.IdentifierHash, r.GetIdentifierHash())
+	}
+}
+
+func TestPrefixMatchIsLiteral(t *testing.T) {
+	d := openTestDB(t)
+	for _, p := range []string{"/media/my_videos/a.mp4", "/media/myXvideos/b.mp4", "/Media/my_videos/c.mp4", "/media/my_videos_old/d.mp4"} {
+		if err := d.UpsertFile(p, 1, 2, 10, 0, 0, []uint64{1}, "h264", 0, 0, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recs, err := d.GetFilesByPrefixesMetadata([]string{"/media/my_videos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].Path != "/media/my_videos/a.mp4" {
+		t.Errorf("expected only /media/my_videos/a.mp4, got %+v", recs)
+	}
+}
+
+func TestExportToIncludesRecentWrites(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.UpsertFile("/v/a.mp4", 1, 2, 10, 0, 0, []uint64{1}, "h264", 0, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(t.TempDir(), "backup.db")
+	if err := d.ExportTo(dest); err != nil {
+		t.Fatal(err)
+	}
+	// Exporting over an existing file must also work.
+	if err := d.ExportTo(dest); err != nil {
+		t.Fatalf("overwrite export: %v", err)
+	}
+	b, err := New(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	recs, err := b.GetAllFiles()
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("expected 1 record in export, got %d (err=%v)", len(recs), err)
 	}
 }
