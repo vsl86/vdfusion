@@ -455,6 +455,22 @@ func (e *ComparisonEngine) isDuplicate(a, b *db.FileRecord, cfg config.Settings)
 	return e.isDuplicateWithStats(a, b, cfg, nil)
 }
 
+// Pair-decision tuning. Everything is relative to the user's similarity threshold
+// (cfg.Percent) so it holds for any embedding model whose scores the user has tuned
+// that threshold against (CLIP, DINOv2, ...). At the default 96% these reproduce the
+// values originally calibrated on CLIP: peak 96.5%, strong average 97.0%, floor 94.0%.
+const (
+	peakMargin        = 0.005 // a frame is a "peak" when its normalised score >= required + peakMargin
+	strongAvgMargin   = 0.010 // an average this far above required needs no peak frames
+	crossQualitySlack = 0.020 // pairs up to this far below required may pass on strong peaks
+	peakWaiverAbove   = 0.965 // at thresholds this strict the average alone is trusted
+)
+
+// peakCosine converts the peak bar from normalised [0,1] score to raw cosine.
+func peakCosine(required float64) float64 {
+	return math.Min(1.0, 2*(required+peakMargin)-1)
+}
+
 func (e *ComparisonEngine) isDuplicateWithStats(a, b *db.FileRecord, cfg config.Settings, local *counters) (bool, float64) {
 	required := cfg.Percent / 100.0
 	phashScore := e.phashSimilarity(a, b)
@@ -474,7 +490,7 @@ func (e *ComparisonEngine) isDuplicateWithStats(a, b *db.FileRecord, cfg config.
 	bEmbs := e.getOrLoadEmbeddings(b)
 
 	if len(aEmbs) > 0 && len(bEmbs) > 0 {
-		match, ok := e.neuralSimilarity(aEmbs, bEmbs)
+		match, ok := e.neuralSimilarity(aEmbs, bEmbs, peakCosine(required))
 		if ok {
 			if local != nil {
 				local.neuralComp++
@@ -491,16 +507,15 @@ func (e *ComparisonEngine) isDuplicateWithStats(a, b *db.FileRecord, cfg config.
 				strongPeakMin := min(4, max(2, (match.overlap+2)/3))
 
 				if normScore >= required {
-					// To avoid flat genre noise (where all frames sit around 91-94%),
-					// require either a very high score (>= 0.970), high required threshold (> 0.965),
-					// or at least minRequiredPeaks frames reaching peak similarity (>= 96.5%).
-					if normScore >= 0.970 || required > 0.965 || match.peakCount >= minRequiredPeaks {
+					// To avoid flat genre noise (every frame sitting just under the bar),
+					// require a clearly higher average, a strict threshold, or enough peak frames.
+					if normScore >= required+strongAvgMargin || required > peakWaiverAbove || match.peakCount >= minRequiredPeaks {
 						isDup = true
 					}
-				} else if normScore >= math.Max(0.940, required-0.020) && match.peakCount >= strongPeakMin {
+				} else if normScore >= required-crossQualitySlack && match.peakCount >= strongPeakMin {
 					// Cross-quality duplicates (e.g. 1440p vs 480p DivX) have compression blur
 					// on motion frames lowering the average, but contain multiple sharp peak frames
-					// (raw cosine >= 0.930 / norm >= 96.5%) that definitively identify the same scene.
+					// that definitively identify the same scene.
 					isDup = true
 				}
 			}
@@ -591,7 +606,7 @@ type neuralMatch struct {
 	overlap   int
 }
 
-func (e *ComparisonEngine) neuralSimilarity(a, b [][]float32) (neuralMatch, bool) {
+func (e *ComparisonEngine) neuralSimilarity(a, b [][]float32, peakCos float64) (neuralMatch, bool) {
 	n := len(a)
 	m := len(b)
 	if n == 0 || m == 0 || len(a[0]) == 0 || len(a[0]) != len(b[0]) {
@@ -600,7 +615,7 @@ func (e *ComparisonEngine) neuralSimilarity(a, b [][]float32) (neuralMatch, bool
 	if n == 1 && m == 1 {
 		sim := neural.CosineSimilarity(a[0], b[0])
 		peaks := 0
-		if sim >= 0.930 {
+		if sim >= peakCos {
 			peaks = 1
 		}
 		return neuralMatch{avg: sim, peakCount: peaks, maxScore: sim, overlap: 1}, true
@@ -648,8 +663,7 @@ func (e *ComparisonEngine) neuralSimilarity(a, b [][]float32) (neuralMatch, bool
 			if sim > maxScore {
 				maxScore = sim
 			}
-			// Raw cosine >= 0.930 corresponds to normalized similarity >= 96.5%
-			if sim >= 0.930 {
+			if sim >= peakCos {
 				peakCount++
 			}
 		}
