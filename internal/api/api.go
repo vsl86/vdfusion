@@ -105,6 +105,7 @@ func (s *Server) setupRoutes() {
 		r.Post("/neural/download", s.handleDownloadNeuralModel)
 		r.Post("/neural/switch-model", s.handleSwitchNeuralModel)
 		r.Get("/auth/key", s.handleGetAccessKey)
+		r.Get("/auth/verify", s.handleVerifyAccessKey)
 		r.Post("/auth/rotate", s.handleRotateAccessKey)
 	})
 

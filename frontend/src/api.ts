@@ -89,10 +89,54 @@ async function authedFetch(url: string, init: RequestInit = {}): Promise<Respons
     };
     const res = await send(currentAccessKey());
     if (res.status !== 401 || isWails) return res;
-    const entered = window.prompt('VDFusion access key (shown in the server log or Settings):');
-    if (!entered) return res;
-    setAccessKey(entered);
-    return send(entered.trim());
+    // Wait for the in-app key gate; it cannot be dismissed, only satisfied.
+    const entered = await requestAccessKey();
+    return send(entered);
+}
+
+type GateListener = (visible: boolean) => void;
+let gateListener: GateListener | null = null;
+let gateWaiters: Array<(key: string) => void> = [];
+let gateVisible = false;
+
+function requestAccessKey(): Promise<string> {
+    return new Promise(resolve => {
+        gateWaiters.push(resolve);
+        gateVisible = true;
+        gateListener?.(true);
+    });
+}
+
+export function onAccessKeyRequired(listener: GateListener): () => void {
+    gateListener = listener;
+    if (gateVisible) listener(true);
+    return () => {
+        if (gateListener === listener) gateListener = null;
+    };
+}
+
+export type KeyCheck = 'ok' | 'wrong' | 'blocked' | 'unreachable';
+
+export async function verifyAccessKey(key: string): Promise<KeyCheck> {
+    try {
+        const res = await fetch(`${apiBase}/api/auth/verify`, { headers: { Authorization: `Bearer ${key.trim()}` } });
+        if (res.ok) return 'ok';
+        if (res.status === 429) return 'blocked';
+        return 'wrong';
+    } catch {
+        return 'unreachable';
+    }
+}
+
+// Called by the gate once a key has been verified: stores it and releases every request waiting on it.
+export function submitAccessKey(key: string) {
+    const trimmed = key.trim();
+    setAccessKey(trimmed);
+    gateVisible = false;
+    gateListener?.(false);
+    const waiters = gateWaiters;
+    gateWaiters = [];
+    waiters.forEach(resolve => resolve(trimmed));
 }
 
 // Initialization is lazy via ensureSessionSynced()

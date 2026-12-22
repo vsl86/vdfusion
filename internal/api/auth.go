@@ -201,6 +201,13 @@ func (s *Server) handleRotateAccessKey(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"key": k})
 }
 
+// handleVerifyAccessKey lets the UI check a key; the middleware has already
+// rejected bad keys, so reaching here means the key is valid.
+func (s *Server) handleVerifyAccessKey(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+}
+
 func (s *Server) handleGetAccessKey(w http.ResponseWriter, r *http.Request) {
 	if s.keys == nil {
 		s.jsonError(w, "access key is not enabled", http.StatusNotFound)
