@@ -330,9 +330,21 @@ export async function StopScan(): Promise<void> {
     await authedFetch(`${apiBase}/api/scan/stop`, { method: 'POST' }).then(r => r.json());
 }
 
-export async function GetScanStatus(): Promise<{ running: boolean }> {
-    if (isWails) return WailsApp.GetScanStatus().then(data => ({ running: !!data.running }));
-    return authedFetch(`${apiBase}/api/scan/status`).then(r => r.json()).then(data => ({ running: !!data.running }));
+export interface ScanStatus {
+    running: boolean;
+    stopping?: boolean;
+    current: number;
+    total: number;
+    phase: string;
+    last_file: string;
+    duration_seconds: number;
+    eta_seconds?: number;
+}
+
+export async function GetScanStatus(): Promise<ScanStatus> {
+    const normalize = (data: any): ScanStatus => ({ ...data, running: !!data?.running });
+    if (isWails) return WailsApp.GetScanStatus().then(normalize);
+    return authedFetch(`${apiBase}/api/scan/status`).then(r => r.json()).then(normalize);
 }
 
 export async function GetServerAccessKey(): Promise<string> {
