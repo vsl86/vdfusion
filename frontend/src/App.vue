@@ -545,7 +545,8 @@ onMounted(async () => {
         current: status.current,
         total: status.total,
         phase: status.phase,
-        last_file: status.last_file || ''
+        last_file: status.last_file || '',
+        estimated_remaining_seconds: status.eta_seconds || 0
       }
       activeTab.value = 'scanner'
     } else if (status && status.phase === 'completed') {
@@ -574,7 +575,8 @@ onMounted(async () => {
       current: data.current,
       total: data.total,
       phase: data.phase,
-      last_file: data.last_file || ''
+      last_file: data.last_file || '',
+      estimated_remaining_seconds: data.estimated_remaining_seconds || 0
     }
 
     if (data.phase === 'completed' || data.phase.startsWith('error') || data.phase === 'stopped') {

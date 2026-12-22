@@ -1,7 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mount, enableAutoUnmount } from '@vue/test-utils';
 import ResultsGrid from './ResultsGrid.vue';
 import * as api from '../api';
+
+// Mounted grids register window key listeners; leaving them around lets stale instances swallow events.
+enableAutoUnmount(afterEach);
 
 vi.mock('../api', () => ({
   GetResults: vi.fn(),
@@ -157,5 +160,86 @@ describe('ResultsGrid.vue thumbnail loading', () => {
     }
     expect(api.GetThumbnails).toHaveBeenCalledTimes(12);
     expect(peak).toBe(4);
+  });
+});
+
+describe('ResultsGrid.vue keyboard shortcuts', () => {
+  const file = (path: string) => ({ path, size: 1000, duration: 10, width: 1920, height: 1080, similarity: 100 });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    document.body.innerHTML = '';
+    vi.mocked(api.GetSettings).mockResolvedValue({
+      auto_fetch_thumbnails: false,
+      thumbnails: 4,
+      show_thumbnails: false,
+      show_similarity: true,
+      show_media_info: true,
+    } as any);
+    vi.mocked(api.GetResults).mockResolvedValue({
+      items: [{ id: 'g1', files: [file('/a.mp4'), file('/b.mp4')] }],
+      total: 1,
+      total_files: 2,
+    } as any);
+  });
+
+  const mountVisible = async () => {
+    const wrapper = mount(ResultsGrid, {
+      attachTo: document.body,
+      global: { provide: { showModal: vi.fn() } },
+      props: { preview: false, scanning: false },
+    });
+    // happy-dom has no layout; pretend the grid is on screen
+    (wrapper.element as any).getClientRects = () => [{}];
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await wrapper.vm.$nextTick();
+    return wrapper;
+  };
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  const press = (target: EventTarget, key = ' ') =>
+    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+
+  it('Space selects the focused group when the grid is on screen', async () => {
+    const wrapper = await mountVisible();
+    press(window);
+    await settle();
+    expect(wrapper.emitted('selection-change')).toBeTruthy();
+    wrapper.unmount();
+  });
+
+  it('ignores keys while a modal or the video preview is open', async () => {
+    const wrapper = await mountVisible();
+    const overlay = document.createElement('div');
+    overlay.className = 'video-preview-overlay';
+    document.body.appendChild(overlay);
+
+    press(window);
+    await settle();
+    expect(wrapper.emitted('selection-change')).toBeFalsy();
+    wrapper.unmount();
+  });
+
+  it('leaves Space to a focused button instead of toggling a selection', async () => {
+    const wrapper = await mountVisible();
+    const button = document.createElement('button');
+    document.body.appendChild(button);
+    button.focus();
+
+    press(button);
+    await settle();
+    expect(wrapper.emitted('selection-change')).toBeFalsy();
+    wrapper.unmount();
+  });
+
+  it('ignores keys while another tab hides the grid', async () => {
+    const wrapper = await mountVisible();
+    (wrapper.element as any).getClientRects = () => [];
+
+    press(window);
+    await settle();
+    expect(wrapper.emitted('selection-change')).toBeFalsy();
+    wrapper.unmount();
   });
 });

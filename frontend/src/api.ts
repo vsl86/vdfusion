@@ -87,11 +87,24 @@ async function authedFetch(url: string, init: RequestInit = {}): Promise<Respons
         if (key) headers.set('Authorization', `Bearer ${key}`);
         return fetch(url, { ...init, headers });
     };
-    const res = await send(currentAccessKey());
-    if (res.status !== 401 || isWails) return res;
-    // Wait for the in-app key gate; it cannot be dismissed, only satisfied.
-    const entered = await requestAccessKey();
-    return send(entered);
+    let res = await send(currentAccessKey());
+    if (res.status === 401 && !isWails) {
+        // Wait for the in-app key gate; it cannot be dismissed, only satisfied.
+        res = await send(await requestAccessKey());
+    }
+    if (!res.ok) throw await failureFor(res);
+    return res;
+}
+
+async function failureFor(res: Response): Promise<Error> {
+    let message = `Request failed (${res.status})`;
+    try {
+        const body = await res.json();
+        if (body?.error) message = body.error;
+    } catch {
+        /* non-JSON error body: keep the status message */
+    }
+    return new Error(message);
 }
 
 type GateListener = (visible: boolean) => void;
