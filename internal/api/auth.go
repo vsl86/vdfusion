@@ -1,29 +1,33 @@
 package api
 
 import (
-	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
-	"math/big"
+	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
-	accessKeyWords  = 3
-	maxAuthFailures = 20
-	authFailWindow  = 10 * time.Minute
-	authBlockFor    = 10 * time.Minute
+	// DefaultAccessKey applies until the owner sets their own. Anyone who can
+	// reach the server can read this, so the UI nags until it is changed.
+	DefaultAccessKey = "VDFusion"
+	maxAccessKeyLen  = 64
+	maxAuthFailures  = 20
+	authFailWindow   = 10 * time.Minute
+	authBlockFor     = 10 * time.Minute
 )
 
-// AccessKeys guards the HTTP API with a short, memorable key (e.g. "amber-river-tiger").
-// The key persists in a file so it stays stable across restarts until rotated.
+// AccessKeys guards the HTTP API with one shared key. The key is stored in a
+// file next to the database; until it is set, DefaultAccessKey applies.
 type AccessKeys struct {
 	mu       sync.Mutex
 	path     string
@@ -37,18 +41,15 @@ type authFailure struct {
 	blockUntil time.Time
 }
 
-func LoadOrCreateAccessKeys(path string) (*AccessKeys, error) {
-	ak := &AccessKeys{path: path, failures: map[string]*authFailure{}}
+func LoadAccessKeys(path string) (*AccessKeys, error) {
+	ak := &AccessKeys{path: path, key: DefaultAccessKey, failures: map[string]*authFailure{}}
 	data, err := os.ReadFile(path)
-	if err == nil {
+	switch {
+	case err == nil:
 		if k := strings.TrimSpace(string(data)); k != "" {
 			ak.key = k
-			return ak, nil
 		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
-	}
-	if _, err := ak.Rotate(); err != nil {
+	case !os.IsNotExist(err):
 		return nil, err
 	}
 	return ak, nil
@@ -60,41 +61,47 @@ func (a *AccessKeys) Key() string {
 	return a.key
 }
 
-// Rotate replaces the key; the old one stops working immediately.
-func (a *AccessKeys) Rotate() (string, error) {
-	k, err := generateAccessKey()
-	if err != nil {
-		return "", err
+func (a *AccessKeys) IsDefault() bool {
+	return a.Key() == DefaultAccessKey
+}
+
+var errInvalidAccessKey = errors.New("key must be 1-64 characters with no spaces")
+
+func validateAccessKey(k string) error {
+	if k == "" || len(k) > maxAccessKeyLen {
+		return errInvalidAccessKey
+	}
+	for _, r := range k {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errInvalidAccessKey
+		}
+	}
+	return nil
+}
+
+// SetKey replaces the key; the previous one stops working immediately.
+func (a *AccessKeys) SetKey(k string) error {
+	k = strings.TrimSpace(k)
+	if err := validateAccessKey(k); err != nil {
+		return err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
-		return "", err
+		return err
 	}
 	if err := os.WriteFile(a.path, []byte(k+"\n"), 0o600); err != nil {
-		return "", err
+		return err
 	}
 	a.key = k
 	a.failures = map[string]*authFailure{}
-	return k, nil
-}
-
-func generateAccessKey() (string, error) {
-	words := make([]string, accessKeyWords)
-	for i := range words {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(accessKeyWordList))))
-		if err != nil {
-			return "", err
-		}
-		words[i] = accessKeyWordList[n.Int64()]
-	}
-	return strings.Join(words, "-"), nil
+	return nil
 }
 
 func (a *AccessKeys) matches(candidate string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if candidate == "" || a.key == "" {
+	if candidate == "" {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(a.key)) == 1
@@ -132,13 +139,22 @@ func (a *AccessKeys) recordFailure(ip string) {
 	}
 }
 
-// presentedKey reads the key from "Authorization: Bearer <key>" or, for
-// browser APIs that cannot set headers (WebSocket, <video src>), from ?key=.
+// queryKeyAllowed limits ?key= to the two GETs a browser cannot send headers
+// for (WebSocket handshake and <video src>). Every other request must use the
+// Authorization header, which a cross-site page cannot attach without a CORS
+// preflight that the origin check refuses.
+func queryKeyAllowed(r *http.Request) bool {
+	return r.Method == http.MethodGet && (r.URL.Path == "/ws" || r.URL.Path == "/api/files/stream")
+}
+
 func presentedKey(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimSpace(strings.TrimPrefix(h, "Bearer "))
 	}
-	return r.URL.Query().Get("key")
+	if queryKeyAllowed(r) {
+		return r.URL.Query().Get("key")
+	}
+	return ""
 }
 
 func clientIP(r *http.Request) string {
@@ -158,6 +174,24 @@ func redactKey(uri string) string {
 
 func isProtectedPath(p string) bool {
 	return p == "/ws" || p == "/api" || strings.HasPrefix(p, "/api/")
+}
+
+// originAllowed lets browser pages call the API only from the server's own
+// host, loopback (dev server), or the desktop app's webview. Any other website
+// is refused, which matters because the default key is public.
+func originAllowed(r *http.Request, origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme == "wails" || u.Hostname() == "wails" || u.Hostname() == "wails.localhost" {
+		return true
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return strings.EqualFold(u.Host, r.Host)
 }
 
 // accessKeyMiddleware enforces the key on /api and /ws when keys are configured.
@@ -187,20 +221,6 @@ func (s *Server) SetAccessKeys(k *AccessKeys) {
 	s.keys = k
 }
 
-func (s *Server) handleRotateAccessKey(w http.ResponseWriter, r *http.Request) {
-	if s.keys == nil {
-		s.jsonError(w, "access key is not enabled", http.StatusNotFound)
-		return
-	}
-	k, err := s.keys.Rotate()
-	if err != nil {
-		s.jsonError(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"key": k})
-}
-
 // handleVerifyAccessKey lets the UI check a key; the middleware has already
 // rejected bad keys, so reaching here means the key is valid.
 func (s *Server) handleVerifyAccessKey(w http.ResponseWriter, r *http.Request) {
@@ -214,31 +234,29 @@ func (s *Server) handleGetAccessKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]string{"key": s.keys.Key()})
+	_ = json.NewEncoder(w).Encode(map[string]any{"key": s.keys.Key(), "is_default": s.keys.IsDefault()})
 }
 
-var accessKeyWordList = []string{
-	"able", "acid", "agent", "alarm", "album", "alpha", "amber", "angel", "apple", "arrow",
-	"atlas", "autumn", "badge", "baker", "banjo", "basil", "beach", "berry", "bison", "blade",
-	"bloom", "boat", "bonus", "brave", "bread", "brick", "bridge", "brook", "cabin", "cable",
-	"camel", "candy", "canoe", "cargo", "cedar", "chair", "chalk", "charm", "chess", "chief",
-	"cider", "cliff", "cloud", "clover", "coast", "cobra", "comet", "coral", "craft", "crane",
-	"crown", "daisy", "dance", "delta", "denim", "diary", "disco", "dolphin", "dragon", "dream",
-	"eagle", "earth", "ember", "engine", "fable", "falcon", "fancy", "farm", "feast", "fern",
-	"field", "finch", "flame", "flint", "flute", "forest", "fossil", "frost", "galaxy", "garden",
-	"gecko", "giant", "glade", "globe", "grape", "grove", "guitar", "harbor", "hazel", "heron",
-	"honey", "horizon", "hotel", "humble", "icon", "igloo", "indigo", "island", "ivory", "jade",
-	"jazz", "jelly", "jewel", "jolly", "jungle", "kayak", "kettle", "kiwi", "koala", "lake",
-	"lantern", "lemon", "lilac", "lizard", "lotus", "lucky", "lunar", "magnet", "mango", "maple",
-	"marble", "meadow", "melon", "mirror", "mocha", "moon", "mosaic", "motor", "nectar", "nest",
-	"noble", "north", "novel", "oasis", "ocean", "olive", "onyx", "opal", "orbit", "orchid",
-	"otter", "oyster", "paddle", "panda", "paper", "peach", "pearl", "pepper", "piano", "pilot",
-	"pine", "pixel", "planet", "plum", "polar", "pond", "poppy", "prism", "pumpkin", "puzzle",
-	"quartz", "quest", "quiet", "quilt", "rabbit", "radio", "rain", "raven", "reef", "river",
-	"robin", "rocket", "rose", "ruby", "saddle", "sage", "salmon", "sand", "satin", "scout",
-	"shadow", "shell", "silver", "sketch", "slate", "smile", "snow", "solar", "spark", "spice",
-	"spruce", "star", "stone", "storm", "sugar", "summer", "sunset", "swan", "table", "tango",
-	"teapot", "thunder", "tiger", "timber", "topaz", "torch", "tower", "trail", "tulip", "tundra",
-	"turtle", "umber", "unity", "valley", "velvet", "violet", "voyage", "walnut", "water", "wheat",
-	"willow", "window", "winter", "wolf", "yacht", "yellow", "zebra", "zephyr", "zinc", "zonal",
+func (s *Server) handleSetAccessKey(w http.ResponseWriter, r *http.Request) {
+	if s.keys == nil {
+		s.jsonError(w, "access key is not enabled", http.StatusNotFound)
+		return
+	}
+	var body struct {
+		Key string `json:"key"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil {
+		s.jsonError(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if err := s.keys.SetKey(body.Key); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, errInvalidAccessKey) {
+			code = http.StatusBadRequest
+		}
+		s.jsonError(w, err.Error(), code)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"key": s.keys.Key(), "is_default": s.keys.IsDefault()})
 }

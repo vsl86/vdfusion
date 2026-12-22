@@ -59,13 +59,17 @@ func main() {
 }
 
 func runServer(database *db.Database, settingsManager *config.SettingsManager, keyPath string) {
-	accessKeys, err := api.LoadOrCreateAccessKeys(keyPath)
+	accessKeys, err := api.LoadAccessKeys(keyPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Fatal: failed to load access key: %v\n", err)
 		os.Exit(1)
 	}
 	// Printed before syslog capture starts so the key stays out of the UI log history.
-	fmt.Printf("VDF access key: %s  (stored in %s)\n", accessKeys.Key(), keyPath)
+	if accessKeys.IsDefault() {
+		fmt.Printf("VDF access key: %s  (default: change it in Settings → Access Key)\n", accessKeys.Key())
+	} else {
+		fmt.Printf("VDF access key: set (stored in %s)\n", keyPath)
+	}
 
 	hub := api.NewHub()
 	ctx, cancel := context.WithCancel(context.Background())

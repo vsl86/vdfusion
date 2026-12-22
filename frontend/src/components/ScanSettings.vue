@@ -490,20 +490,24 @@
       <div class="card-body">
         <div class="setting-group">
           <div style="display: flex; gap: 8px; align-items: center;">
-            <input class="remote-url-input" readonly :type="accessKeyVisible ? 'text' : 'password'" :value="accessKey"
-              placeholder="unavailable" />
+            <input class="remote-url-input" v-model="accessKeyDraft" :type="accessKeyVisible ? 'text' : 'password'"
+              :disabled="accessKeyBusy" placeholder="unavailable" @keyup.enter="saveAccessKey" />
             <button class="action-btn secondary" style="padding: 0 16px; height: 36px;" @click="accessKeyVisible = !accessKeyVisible">
               {{ accessKeyVisible ? 'Hide' : 'Show' }}
             </button>
-            <button class="action-btn secondary" style="padding: 0 16px; height: 36px;" @click="rotateAccessKey"
-              :disabled="accessKeyBusy">
-              Rotate
+            <button class="action-btn primary" style="padding: 0 16px; height: 36px;" @click="saveAccessKey"
+              :disabled="accessKeyBusy || !accessKeyDraft.trim() || accessKeyDraft.trim() === accessKey">
+              {{ accessKeyBusy ? '...' : 'Save' }}
             </button>
           </div>
-          <small style="display: block; margin-top: 8px; color: var(--text-secondary);">
-            Other devices need this key to connect. Rotating invalidates the old key immediately.
+          <div v-if="accessKeyIsDefault" class="test-badge error" style="margin-top: 8px;">
+            It's the default key. Change it, bro.
+          </div>
+          <small v-else style="display: block; margin-top: 8px; color: var(--text-secondary);">
+            Every device (browser or desktop app) needs this key. Changing it signs out the others.
           </small>
-          <div v-if="accessKeyError" class="test-badge error">{{ accessKeyError }}</div>
+          <div v-if="accessKeySaved" class="test-badge success" style="margin-top: 8px;">Access key updated.</div>
+          <div v-if="accessKeyError" class="test-badge error" style="margin-top: 8px;">{{ accessKeyError }}</div>
         </div>
       </div>
     </div>
@@ -512,7 +516,7 @@
 
 <script setup>
 import { ref, onMounted, computed, inject, watch, nextTick } from 'vue'
-import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer, GetServerAccessKey, RotateServerAccessKey } from '../api'
+import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer, GetServerAccessKey, SetServerAccessKey } from '../api'
 import NumberInput from './NumberInput.vue'
 import SliderFine from './SliderFine.vue'
 import DirPicker from './DirPicker.vue'
@@ -619,27 +623,39 @@ const connBlock = ref(null)
 const isRemote = computed(() => connectionConfig.value.mode === 'remote')
 
 const accessKey = ref('')
+const accessKeyDraft = ref('')
+const accessKeyIsDefault = ref(false)
 const accessKeyVisible = ref(false)
 const accessKeyBusy = ref(false)
+const accessKeySaved = ref(false)
 const accessKeyError = ref('')
 
 async function loadAccessKey() {
   try {
-    accessKey.value = await GetServerAccessKey()
+    const info = await GetServerAccessKey()
+    accessKey.value = info.key
+    accessKeyDraft.value = info.key
+    accessKeyIsDefault.value = info.is_default
     accessKeyError.value = ''
   } catch (e) {
     accessKey.value = ''
+    accessKeyDraft.value = ''
     accessKeyError.value = String(e.message || e)
   }
 }
 
-async function rotateAccessKey() {
-  if (!window.confirm('Rotate the access key? Other devices will need the new key.')) return
+async function saveAccessKey() {
+  const next = accessKeyDraft.value.trim()
+  if (!next || next === accessKey.value) return
   accessKeyBusy.value = true
+  accessKeySaved.value = false
+  accessKeyError.value = ''
   try {
-    accessKey.value = await RotateServerAccessKey()
-    accessKeyVisible.value = true
-    accessKeyError.value = ''
+    const info = await SetServerAccessKey(next)
+    accessKey.value = info.key
+    accessKeyDraft.value = info.key
+    accessKeyIsDefault.value = info.is_default
+    accessKeySaved.value = true
   } catch (e) {
     accessKeyError.value = String(e.message || e)
   } finally {
