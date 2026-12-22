@@ -463,7 +463,7 @@ func BenchmarkNeuralSimilarity(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		e.neuralSimilarity(vecA, vecB)
+		e.neuralSimilarity(vecA, vecB, peakCosine(0.96))
 	}
 }
 
@@ -489,12 +489,99 @@ func TestNeuralDimensionMismatch(t *testing.T) {
 	vec512[0] = 1.0
 	vec384[0] = 1.0
 
-	if score, ok := e.neuralSimilarity([][]float32{vec512}, [][]float32{vec384}); ok || score.avg != 0 {
+	if score, ok := e.neuralSimilarity([][]float32{vec512}, [][]float32{vec384}, peakCosine(0.96)); ok || score.avg != 0 {
 		t.Fatalf("expected (0, false) for 512-d vs 384-d mismatch, got (%v, %v)", score, ok)
 	}
 
 	// Same 384-d vectors (DINOv2-Small) should match cleanly
-	if score, ok := e.neuralSimilarity([][]float32{vec384}, [][]float32{vec384}); !ok || score.avg != 1.0 {
+	if score, ok := e.neuralSimilarity([][]float32{vec384}, [][]float32{vec384}, peakCosine(0.96)); !ok || score.avg != 1.0 {
 		t.Fatalf("expected (1.0, true) for matching 384-d vectors, got (%v, %v)", score, ok)
 	}
+}
+
+func makeUnitVecDim(dim int, c float32) []float32 {
+	v := make([]float32, dim)
+	v[0] = c
+	v[1] = float32(math.Sqrt(float64(1.0 - c*c)))
+	return v
+}
+
+func TestPeakCosineIsRelativeToThreshold(t *testing.T) {
+	for _, tc := range []struct{ required, want float64 }{
+		{0.96, 0.930}, // the CLIP-calibrated value
+		{0.90, 0.810},
+		{0.999, 1.0}, // clamped
+	} {
+		if got := peakCosine(tc.required); math.Abs(got-tc.want) > 1e-9 {
+			t.Errorf("peakCosine(%v) = %v, want %v", tc.required, got, tc.want)
+		}
+	}
+}
+
+// The peak-frame rules must behave the same at a lower threshold on a different
+// embedding size (DINOv2-style: 384-d, user threshold tuned to 90%).
+func TestPeakFrameRulesScaleToLowerThresholds(t *testing.T) {
+	const dim = 384
+	e := NewComparisonEngine()
+	base := makeUnitVecDim(dim, 1.0)
+	cfg := config.Settings{Percent: 90}
+
+	timelines := func(b func(i int) []float32) (db.FileRecord, db.FileRecord) {
+		ta := make([][]float32, 16)
+		tb := make([][]float32, 16)
+		for i := range ta {
+			ta[i] = base
+			tb[i] = b(i)
+		}
+		return db.FileRecord{NeuralEmbeddings: embeddingsFromTimeline(ta)}, db.FileRecord{NeuralEmbeddings: embeddingsFromTimeline(tb)}
+	}
+
+	t.Run("flat noise just above the threshold is rejected", func(t *testing.T) {
+		// norm 0.9025: above 0.90 but no frame reaches the peak bar (0.905) nor the strong average (0.91)
+		noise := makeUnitVecDim(dim, 0.805)
+		a, b := timelines(func(int) []float32 { return noise })
+		if isDup, score := e.isDuplicate(&a, &b, cfg); isDup {
+			t.Fatalf("flat noise should be rejected, got dup with score %v", score)
+		}
+	})
+
+	t.Run("clearly high average passes without peaks", func(t *testing.T) {
+		high := makeUnitVecDim(dim, 0.83) // norm 0.915 >= 0.91
+		a, b := timelines(func(int) []float32 { return high })
+		if isDup, score := e.isDuplicate(&a, &b, cfg); !isDup {
+			t.Fatalf("strong average should pass, got score %v", score)
+		}
+	})
+
+	t.Run("cross-quality duplicate below the threshold passes on peak frames", func(t *testing.T) {
+		blur := makeUnitVecDim(dim, 0.74)  // norm 0.870
+		sharp := makeUnitVecDim(dim, 0.85) // norm 0.925 >= peak bar 0.905
+		a, b := timelines(func(i int) []float32 {
+			if i%4 == 0 {
+				return sharp
+			}
+			return blur
+		})
+		isDup, score := e.isDuplicate(&a, &b, cfg)
+		if !isDup {
+			t.Fatalf("expected cross-quality match, got false with score %v", score)
+		}
+		if score >= 0.90 {
+			t.Fatalf("score should stay honest and below the threshold, got %v", score)
+		}
+	})
+
+	t.Run("far below the threshold is rejected even with peaks", func(t *testing.T) {
+		low := makeUnitVecDim(dim, 0.55) // norm 0.775
+		sharp := makeUnitVecDim(dim, 0.85)
+		a, b := timelines(func(i int) []float32 {
+			if i < 4 {
+				return sharp
+			}
+			return low
+		})
+		if isDup, score := e.isDuplicate(&a, &b, cfg); isDup {
+			t.Fatalf("average far below threshold must be rejected, score %v", score)
+		}
+	})
 }
