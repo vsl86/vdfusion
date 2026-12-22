@@ -38,7 +38,8 @@ RUN pip install --no-cache-dir \
     onnxruntime \
     Pillow \
     numpy \
-    python-multipart
+    python-multipart \
+    psutil>=6.0.0
 
 # ── Application ───────────────────────────────────────────────────────────────
 COPY models_config.py  ./models_config.py
