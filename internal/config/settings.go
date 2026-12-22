@@ -56,26 +56,32 @@ type SettingsManager struct {
 func NewSettingsManager(filePath string) *SettingsManager {
 	sm := &SettingsManager{
 		filePath: filePath,
-		settings: Settings{
-			FilterByDuration:          false,
-			Percent:                   96,
-			PercentDurationDifference: 20,
-			Thumbnails:                4,
-			Concurrency:               4,
-			AutoFetchThumbnails:       true,
-			RecheckSuspicious:         false,
-			ShowMediaInfo:             true,
-			ShowSimilarity:            true,
-			ShowThumbnails:            true,
-			CleanupOrphans:            false,
-			NeuralBackendURL:          "http://127.0.0.1:8765",
-			NeuralModel:               "clip-vit-b32",
-			NeuralPhashGate:           60,
-			LocalNeuralPort:           8765,
-		},
+		settings: DefaultSettings(),
 	}
 	sm.Load()
 	return sm
+}
+
+// DefaultSettings is the single source of truth for factory defaults,
+// used both for first run and for "Reset Settings to Defaults".
+func DefaultSettings() Settings {
+	return Settings{
+		FilterByDuration:          false,
+		Percent:                   96,
+		PercentDurationDifference: 20,
+		Thumbnails:                7,
+		Concurrency:               4,
+		AutoFetchThumbnails:       true,
+		RecheckSuspicious:         false,
+		ShowMediaInfo:             true,
+		ShowSimilarity:            true,
+		ShowThumbnails:            true,
+		CleanupOrphans:            false,
+		NeuralBackendURL:          "http://127.0.0.1:8765",
+		NeuralModel:               "clip-vit-b32",
+		NeuralPhashGate:           60,
+		LocalNeuralPort:           8765,
+	}
 }
 
 func (sm *SettingsManager) Load() {
@@ -114,22 +120,5 @@ func (sm *SettingsManager) Update(s Settings) error {
 }
 
 func (sm *SettingsManager) Reset() error {
-	defaults := Settings{
-		FilterByDuration:          false,
-		Percent:                   96,
-		PercentDurationDifference: 20,
-		Thumbnails:                13,
-		Concurrency:               4,
-		AutoFetchThumbnails:       true,
-		RecheckSuspicious:         false,
-		ShowMediaInfo:             true,
-		ShowSimilarity:            true,
-		ShowThumbnails:            true,
-		CleanupOrphans:            false,
-		NeuralBackendURL:          "http://127.0.0.1:8765",
-		NeuralModel:               "clip-vit-b32",
-		NeuralPhashGate:           60,
-		LocalNeuralPort:           8765,
-	}
-	return sm.Update(defaults)
+	return sm.Update(DefaultSettings())
 }
