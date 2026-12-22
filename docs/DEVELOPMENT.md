@@ -1,7 +1,7 @@
 ## Prerequisites
 
-- **Go 1.20+**
-- **Node.js 18+ & npm** (for the Vue frontend module)
+- **Go 1.26+** (see `go.mod`)
+- **Node.js 22+ & npm** (for the Vue frontend module)
 - **FFmpeg & FFprobe** 
     - macOS: `brew install ffmpeg`
     - Make sure these binaries are available in your system `PATH`.
