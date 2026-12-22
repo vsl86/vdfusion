@@ -52,13 +52,21 @@ func main() {
 	settingsManager := config.NewSettingsManager(settingsPath)
 
 	if serverMode {
-		runServer(database, settingsManager)
+		runServer(database, settingsManager, filepath.Join(filepath.Dir(dbPath), "server_key"))
 	} else {
 		runWails(database, settingsManager)
 	}
 }
 
-func runServer(database *db.Database, settingsManager *config.SettingsManager) {
+func runServer(database *db.Database, settingsManager *config.SettingsManager, keyPath string) {
+	accessKeys, err := api.LoadOrCreateAccessKeys(keyPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Fatal: failed to load access key: %v\n", err)
+		os.Exit(1)
+	}
+	// Printed before syslog capture starts so the key stays out of the UI log history.
+	fmt.Printf("VDF access key: %s  (stored in %s)\n", accessKeys.Key(), keyPath)
+
 	hub := api.NewHub()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -84,6 +92,7 @@ func runServer(database *db.Database, settingsManager *config.SettingsManager) {
 	}
 
 	server := api.NewServer(database, hub, scanner, resultsManager, settingsManager, assets)
+	server.SetAccessKeys(accessKeys)
 
 	go func() {
 		sigChan := make(chan os.Signal, 1)

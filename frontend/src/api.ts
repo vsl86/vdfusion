@@ -56,6 +56,45 @@ function normalizeUrl(url: string) {
 
 const apiBase = connConfig.mode === 'remote' ? normalizeUrl(connConfig.url) : "";
 
+const ACCESS_KEY_STORAGE = 'vdf_access_key';
+
+export function getAccessKey(): string {
+    try {
+        return localStorage.getItem(ACCESS_KEY_STORAGE) || '';
+    } catch {
+        return '';
+    }
+}
+
+export function setAccessKey(key: string) {
+    try {
+        localStorage.setItem(ACCESS_KEY_STORAGE, key.trim());
+    } catch {
+        /* storage unavailable: key is only kept for this page load */
+    }
+    sessionAccessKey = key.trim();
+}
+
+let sessionAccessKey = '';
+
+function currentAccessKey(): string {
+    return sessionAccessKey || getAccessKey();
+}
+
+async function authedFetch(url: string, init: RequestInit = {}): Promise<Response> {
+    const send = (key: string) => {
+        const headers = new Headers(init.headers);
+        if (key) headers.set('Authorization', `Bearer ${key}`);
+        return fetch(url, { ...init, headers });
+    };
+    const res = await send(currentAccessKey());
+    if (res.status !== 401 || isWails) return res;
+    const entered = window.prompt('VDFusion access key (shown in the server log or Settings):');
+    if (!entered) return res;
+    setAccessKey(entered);
+    return send(entered.trim());
+}
+
 // Initialization is lazy via ensureSessionSynced()
 let sessionSyncPromise: Promise<void> | null = null;
 async function ensureSessionSynced() {
@@ -89,7 +128,9 @@ async function generateLogId(type: string, data: any): Promise<string> {
 }
 
 export function GetStreamUrl(path: string): string {
-    return `${apiBase}/api/files/stream?path=${encodeURIComponent(path)}`;
+    const key = currentAccessKey();
+    const keyParam = key ? `&key=${encodeURIComponent(key)}` : '';
+    return `${apiBase}/api/files/stream?path=${encodeURIComponent(path)}${keyParam}`;
 }
 
 async function saveLog(type: string, data: any) {
@@ -140,14 +181,16 @@ let reconnectTimer: any = null;
 function getWsUrl(config: any) {
     const remoteUrl = config.mode === 'remote' ? normalizeUrl(config.url) : `${window.location.protocol}//${window.location.host}`;
     if (!remoteUrl || remoteUrl === 'http://') return null;
-    return remoteUrl.replace(/^http/, 'ws') + '/ws';
+    const key = currentAccessKey();
+    const keyParam = key ? `?key=${encodeURIComponent(key)}` : '';
+    return remoteUrl.replace(/^http/, 'ws') + '/ws' + keyParam;
 }
 
 if (!isWails) {
-    const wsUrl = getWsUrl(connConfig);
     let lastMsgTime = Date.now();
 
     const connectWS = () => {
+        const wsUrl = getWsUrl(connConfig);
         if (!wsUrl || wsUrl === '/ws') return;
         try {
             if (ws) {
@@ -275,7 +318,7 @@ export async function ClearPersistedLogs(): Promise<void> {
 
 export async function StartScan(paths: string[]): Promise<void> {
     if (isWails) return WailsApp.StartScan(paths);
-    await fetch(`${apiBase}/api/scan/start`, {
+    await authedFetch(`${apiBase}/api/scan/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths })
@@ -284,22 +327,36 @@ export async function StartScan(paths: string[]): Promise<void> {
 
 export async function StopScan(): Promise<void> {
     if (isWails) return WailsApp.StopScan();
-    await fetch(`${apiBase}/api/scan/stop`, { method: 'POST' }).then(r => r.json());
+    await authedFetch(`${apiBase}/api/scan/stop`, { method: 'POST' }).then(r => r.json());
 }
 
 export async function GetScanStatus(): Promise<{ running: boolean }> {
     if (isWails) return WailsApp.GetScanStatus().then(data => ({ running: !!data.running }));
-    return fetch(`${apiBase}/api/scan/status`).then(r => r.json()).then(data => ({ running: !!data.running }));
+    return authedFetch(`${apiBase}/api/scan/status`).then(r => r.json()).then(data => ({ running: !!data.running }));
+}
+
+export async function GetServerAccessKey(): Promise<string> {
+    const r = await authedFetch(`${apiBase}/api/auth/key`);
+    if (!r.ok) throw new Error(`Failed to load access key (${r.status})`);
+    return (await r.json()).key;
+}
+
+export async function RotateServerAccessKey(): Promise<string> {
+    const r = await authedFetch(`${apiBase}/api/auth/rotate`, { method: 'POST' });
+    if (!r.ok) throw new Error(`Failed to rotate access key (${r.status})`);
+    const key = (await r.json()).key as string;
+    setAccessKey(key);
+    return key;
 }
 
 export async function GetSettings(): Promise<config.Settings> {
     if (isWails) return WailsApp.GetSettings();
-    return fetch(`${apiBase}/api/settings`).then(r => r.json());
+    return authedFetch(`${apiBase}/api/settings`).then(r => r.json());
 }
 
 export async function SaveSettings(settings: config.Settings): Promise<void> {
     if (isWails) return WailsApp.SaveSettings(settings);
-    await fetch(`${apiBase}/api/settings`, {
+    await authedFetch(`${apiBase}/api/settings`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(settings)
@@ -308,7 +365,7 @@ export async function SaveSettings(settings: config.Settings): Promise<void> {
 
 export async function TestNeuralBackend(url: string): Promise<any> {
     if (isWails) return WailsApp.TestNeuralBackend(url);
-    return fetch(`${apiBase}/api/settings/test-neural`, {
+    return authedFetch(`${apiBase}/api/settings/test-neural`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url })
@@ -325,14 +382,14 @@ export async function GetLocalNeuralStatus(): Promise<any> {
     if (window.go?.main?.App?.GetLocalNeuralStatus) {
         return window.go.main.App.GetLocalNeuralStatus();
     }
-    return fetch(`${apiBase}/api/neural/local-status`).then(r => r.json()).catch(() => ({ supported: false }));
+    return authedFetch(`${apiBase}/api/neural/local-status`).then(r => r.json()).catch(() => ({ supported: false }));
 }
 
 export async function GetServerNeuralStatus(): Promise<any> {
     if (isWails && window.go?.main?.App?.GetLocalNeuralStatus) {
         return window.go.main.App.GetLocalNeuralStatus();
     }
-    return fetch(`${apiBase}/api/neural/local-status`).then(r => r.json()).catch(() => ({ supported: false }));
+    return authedFetch(`${apiBase}/api/neural/local-status`).then(r => r.json()).catch(() => ({ supported: false }));
 }
 
 export async function DownloadLocalNeuralModel(modelId?: string): Promise<any> {
@@ -342,7 +399,7 @@ export async function DownloadLocalNeuralModel(modelId?: string): Promise<any> {
     if (window.go?.main?.App?.DownloadLocalNeuralModel) {
         return window.go.main.App.DownloadLocalNeuralModel();
     }
-    return fetch(`${apiBase}/api/neural/download`, {
+    return authedFetch(`${apiBase}/api/neural/download`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model_id: modelId || '' })
@@ -353,7 +410,7 @@ export async function SwitchNeuralModel(modelId: string, clearEmbeddings = false
     if (isWails && window.go?.main?.App?.SwitchNeuralModel) {
         return window.go.main.App.SwitchNeuralModel(modelId, clearEmbeddings);
     }
-    const r = await fetch(`${apiBase}/api/neural/switch-model`, {
+    const r = await authedFetch(`${apiBase}/api/neural/switch-model`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model_id: modelId, clear_embeddings: clearEmbeddings })
@@ -385,23 +442,23 @@ export async function GetResults(offset: number = 0, limit: number = 50): Promis
         return WailsApp.GetResults(offset, limit);
     }
     const params = new URLSearchParams({ offset: offset.toString(), limit: limit.toString() });
-    return fetch(`${apiBase}/api/results?${params}`).then(r => r.json());
+    return authedFetch(`${apiBase}/api/results?${params}`).then(r => r.json());
 }
 
 export async function GetDuplicateStats(): Promise<{ total_groups: number, total_files: number }> {
     if (isWails) return WailsApp.GetDuplicateStats();
-    return fetch(`${apiBase}/api/results/stats`).then(r => r.json());
+    return authedFetch(`${apiBase}/api/results/stats`).then(r => r.json());
 }
 
 export async function GetThumbnails(path: string, duration: number, count: number, signal?: AbortSignal): Promise<string[]> {
     if (isWails) return WailsApp.GetThumbnails(path, duration, count);
     const params = new URLSearchParams({ path, duration: duration.toString(), count: count.toString() });
-    return fetch(`${apiBase}/api/thumbnails?${params}`, { signal }).then(r => r.json());
+    return authedFetch(`${apiBase}/api/thumbnails?${params}`, { signal }).then(r => r.json());
 }
 
 export async function DeleteFiles(paths: string[]): Promise<void> {
     if (isWails) return WailsApp.DeleteFiles(paths);
-    await fetch(`${apiBase}/api/files/delete`, {
+    await authedFetch(`${apiBase}/api/files/delete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ paths })
@@ -410,7 +467,7 @@ export async function DeleteFiles(paths: string[]): Promise<void> {
 
 export async function ExcludeGroup(label: string, files: string[]): Promise<void> {
     if (isWails) return WailsApp.ExcludeGroup(label, files);
-    await fetch(`${apiBase}/api/exclude`, {
+    await authedFetch(`${apiBase}/api/exclude`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label, files })
@@ -419,12 +476,12 @@ export async function ExcludeGroup(label: string, files: string[]): Promise<void
 
 export async function GetIgnoredGroups(): Promise<db.IgnoredGroup[]> {
     if (isWails) return WailsApp.GetIgnoredGroups();
-    return fetch(`${apiBase}/api/ignored-groups`).then(r => r.json());
+    return authedFetch(`${apiBase}/api/ignored-groups`).then(r => r.json());
 }
 
 export async function DeleteIgnoredGroup(id: number): Promise<void> {
     if (isWails) return WailsApp.DeleteIgnoredGroup(id);
-    await fetch(`${apiBase}/api/ignored-groups/${id}`, { method: 'DELETE' });
+    await authedFetch(`${apiBase}/api/ignored-groups/${id}`, { method: 'DELETE' });
 }
 
 export function EventsOn(eventName: string, callback: (data: any) => void) {
@@ -453,7 +510,7 @@ export function EventsOn(eventName: string, callback: (data: any) => void) {
 // Support functions that might be called
 export async function RenameFile(oldPath: string, newPath: string): Promise<void> {
     if (isWails) return WailsApp.RenameFile(oldPath, newPath);
-    await fetch(`${apiBase}/api/files/rename`, {
+    await authedFetch(`${apiBase}/api/files/rename`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ oldPath, newPath })
@@ -462,7 +519,7 @@ export async function RenameFile(oldPath: string, newPath: string): Promise<void
 
 export async function OpenFile(path: string): Promise<void> {
     if (isWails) return WailsApp.OpenFile(path);
-    await fetch(`${apiBase}/api/files/open`, {
+    await authedFetch(`${apiBase}/api/files/open`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path })
@@ -472,7 +529,7 @@ export async function OpenFile(path: string): Promise<void> {
 export async function ResetDB(): Promise<void> {
     await ClearPersistedLogs();
     if (isWails) return WailsApp.ResetDB();
-    await fetch(`${apiBase}/api/db/reset`, { method: 'POST' });
+    await authedFetch(`${apiBase}/api/db/reset`, { method: 'POST' });
 }
 
 export async function ExportDB(): Promise<void> {
@@ -499,33 +556,33 @@ export async function ImportDB(): Promise<void> {
 
 export async function CleanupDB(): Promise<number> {
     if (isWails) return WailsApp.CleanupDB();
-    return fetch(`${apiBase}/api/db/cleanup`, { method: 'POST' }).then(r => r.json());
+    return authedFetch(`${apiBase}/api/db/cleanup`, { method: 'POST' }).then(r => r.json());
 }
 
 export async function PurgeBlacklist(): Promise<void> {
     if (isWails) return WailsApp.PurgeBlacklist();
-    await fetch(`${apiBase}/api/db/purge-blacklist`, { method: 'POST' });
+    await authedFetch(`${apiBase}/api/db/purge-blacklist`, { method: 'POST' });
 }
 
 export async function ResetSettings(): Promise<void> {
     if (isWails) return WailsApp.ResetSettings();
-    await fetch(`${apiBase}/api/db/reset-settings`, { method: 'POST' });
+    await authedFetch(`${apiBase}/api/db/reset-settings`, { method: 'POST' });
 }
 
 export async function GetSuspiciousFiles(): Promise<main.SuspiciousFile[]> {
     if (isWails) return WailsApp.GetSuspiciousFiles();
-    return fetch(`${apiBase}/api/suspicious-files`).then(r => r.json());
+    return authedFetch(`${apiBase}/api/suspicious-files`).then(r => r.json());
 }
 
 export async function ListDirs(path: string): Promise<any> {
     if (isWails) return WailsApp.ListDirs(path);
     const params = new URLSearchParams({ path });
-    return fetch(`${apiBase}/api/fs/ls?${params}`).then(r => r.json());
+    return authedFetch(`${apiBase}/api/fs/ls?${params}`).then(r => r.json());
 }
 
 export async function GetStats(): Promise<any> {
     if (isWails) return WailsApp.GetStats();
-    return fetch(`${apiBase}/api/stats`).then(r => r.json());
+    return authedFetch(`${apiBase}/api/stats`).then(r => r.json());
 }
 
 export async function CheckDependencies(): Promise<any> {
@@ -543,11 +600,11 @@ export async function DownloadDependencies(): Promise<void> {
 export async function GetDebugInfo(baseUrl?: string): Promise<any> {
     if (isWails && !baseUrl) return WailsApp.GetDebugInfo();
     const base = baseUrl ? normalizeUrl(baseUrl) : apiBase;
-    return fetch(`${base}/api/debug`).then(r => r.json());
+    return authedFetch(`${base}/api/debug`).then(r => r.json());
 }
 
 export async function CheckForUpdates(): Promise<{ current: string, latest: string, url: string, notes: string, update_available: boolean }> {
     if (isWails) {
     }
-    return fetch(`${apiBase}/api/updates/check`).then(r => r.json());
+    return authedFetch(`${apiBase}/api/updates/check`).then(r => r.json());
 }

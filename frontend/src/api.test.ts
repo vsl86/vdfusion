@@ -102,7 +102,21 @@ describe('API Service (Web Mode)', () => {
 
         const result = await api.GetSettings();
         
-        expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/api/settings'));
+        expect(global.fetch).toHaveBeenCalledWith(expect.stringContaining('/api/settings'), expect.anything());
         expect(result).toEqual(mockSettings);
+    });
+    it('sends the stored access key as a bearer token', async () => {
+        const api = await import('./api');
+        api.setAccessKey('amber-river-tiger');
+
+        vi.mocked(global.fetch).mockResolvedValue({
+            json: async () => ({})
+        } as Response);
+
+        await api.GetSettings();
+
+        const init = vi.mocked(global.fetch).mock.calls.at(-1)![1] as RequestInit;
+        expect(new Headers(init.headers).get('Authorization')).toBe('Bearer amber-river-tiger');
+        expect(api.GetStreamUrl('/a.mp4')).toContain('key=amber-river-tiger');
     });
 });

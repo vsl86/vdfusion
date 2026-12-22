@@ -483,12 +483,36 @@
         </div>
       </div>
     </div>
+
+    <!-- Access key for the server API (browser / remote mode) -->
+    <div v-if="isRemote" class="card mb-3" style="margin-top: 24px;">
+      <div class="card-header">Access Key</div>
+      <div class="card-body">
+        <div class="setting-group">
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <input class="remote-url-input" readonly :type="accessKeyVisible ? 'text' : 'password'" :value="accessKey"
+              placeholder="unavailable" />
+            <button class="action-btn secondary" style="padding: 0 16px; height: 36px;" @click="accessKeyVisible = !accessKeyVisible">
+              {{ accessKeyVisible ? 'Hide' : 'Show' }}
+            </button>
+            <button class="action-btn secondary" style="padding: 0 16px; height: 36px;" @click="rotateAccessKey"
+              :disabled="accessKeyBusy">
+              Rotate
+            </button>
+          </div>
+          <small style="display: block; margin-top: 8px; color: var(--text-secondary);">
+            Other devices need this key to connect. Rotating invalidates the old key immediately.
+          </small>
+          <div v-if="accessKeyError" class="test-badge error">{{ accessKeyError }}</div>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, computed, inject, watch, nextTick } from 'vue'
-import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer } from '../api'
+import { GetSettings, SaveSettings, ResetDB, CleanupDB, ExportDB, ImportDB, ResetSettings, getConnectionConfig, setConnectionConfig, GetDebugInfo, CheckForUpdates, TestNeuralBackend, GetStats, GetLocalNeuralStatus, DownloadLocalNeuralModel, SwitchNeuralModel, StartLocalNeuralServer, StopLocalNeuralServer, GetServerAccessKey, RotateServerAccessKey } from '../api'
 import NumberInput from './NumberInput.vue'
 import SliderFine from './SliderFine.vue'
 import DirPicker from './DirPicker.vue'
@@ -593,6 +617,39 @@ const connBlock = ref(null)
 // LAN sharing is still useful: it lets the remote server call back
 // to this Mac's CoreML engine over the network.
 const isRemote = computed(() => connectionConfig.value.mode === 'remote')
+
+const accessKey = ref('')
+const accessKeyVisible = ref(false)
+const accessKeyBusy = ref(false)
+const accessKeyError = ref('')
+
+async function loadAccessKey() {
+  try {
+    accessKey.value = await GetServerAccessKey()
+    accessKeyError.value = ''
+  } catch (e) {
+    accessKey.value = ''
+    accessKeyError.value = String(e.message || e)
+  }
+}
+
+async function rotateAccessKey() {
+  if (!window.confirm('Rotate the access key? Other devices will need the new key.')) return
+  accessKeyBusy.value = true
+  try {
+    accessKey.value = await RotateServerAccessKey()
+    accessKeyVisible.value = true
+    accessKeyError.value = ''
+  } catch (e) {
+    accessKeyError.value = String(e.message || e)
+  } finally {
+    accessKeyBusy.value = false
+  }
+}
+
+onMounted(() => {
+  if (isRemote.value) loadAccessKey()
+})
 
 const isMacLanUrl = computed(() => {
   if (!settings.value.neural_backend_url) return false
