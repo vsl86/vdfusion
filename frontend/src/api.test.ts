@@ -81,6 +81,8 @@ describe('API Service (Web Mode)', () => {
         const paths = ['/tmp'];
         
         vi.mocked(global.fetch).mockResolvedValue({
+            ok: true,
+            status: 200,
             json: async () => ({})
         } as Response);
 
@@ -97,6 +99,8 @@ describe('API Service (Web Mode)', () => {
         const mockSettings = { include_list: [] };
         
         vi.mocked(global.fetch).mockResolvedValue({
+            ok: true,
+            status: 200,
             json: async () => mockSettings
         } as Response);
 
@@ -110,6 +114,8 @@ describe('API Service (Web Mode)', () => {
         api.setAccessKey('amber-river-tiger');
 
         vi.mocked(global.fetch).mockResolvedValue({
+            ok: true,
+            status: 200,
             json: async () => ({})
         } as Response);
 
@@ -136,5 +142,26 @@ describe('API Service (Web Mode)', () => {
         const retryInit = vi.mocked(global.fetch).mock.calls[1][1] as RequestInit;
         expect(new Headers(retryInit.headers).get('Authorization')).toBe('Bearer maple-otter-cedar');
         expect(api.GetStreamUrl('/a.mp4')).toContain('key=maple-otter-cedar');
+    });
+    it('throws the server error message on a failed request', async () => {
+        const api = await import('./api');
+        vi.mocked(global.fetch).mockResolvedValue({
+            ok: false,
+            status: 500,
+            json: async () => ({ error: 'failed to delete 1 of 2 file(s)' })
+        } as Response);
+
+        await expect(api.DeleteFiles(['/a.mp4'])).rejects.toThrow('failed to delete 1 of 2 file(s)');
+    });
+
+    it('reports a locked-out client with a clear message', async () => {
+        const api = await import('./api');
+        vi.mocked(global.fetch).mockResolvedValue({
+            ok: false,
+            status: 429,
+            json: async () => ({ error: 'too many failed attempts, try again later' })
+        } as Response);
+
+        await expect(api.GetSettings()).rejects.toThrow('too many failed attempts');
     });
 });

@@ -191,7 +191,8 @@ const progressPercent = computed(() => {
 })
 
 const formattedETA = computed(() => {
-  if (props.scanState.phase !== 'scanning' || !props.scanState.estimated_remaining_seconds) return ''
+  const phase = props.scanState.phase
+  if ((phase !== 'scanning' && phase !== 'comparing') || !props.scanState.estimated_remaining_seconds) return ''
   const secs = props.scanState.estimated_remaining_seconds
   if (secs < 60) return `${Math.round(secs)}s`
   if (secs < 3600) {

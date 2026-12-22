@@ -1,5 +1,5 @@
 <template>
-  <div class="results-section">
+  <div class="results-section" ref="rootEl">
     <div v-if="preview" class="results-section-header">
       <h2>Latest Duplicate Groups</h2>
       <span v-if="results.length > 0" class="view-all" @click="$emit('viewAll')">
@@ -193,7 +193,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, inject, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, inject, watch, nextTick } from 'vue'
 import { GetResults, GetThumbnails, GetSettings, SaveSettings, ExcludeGroup, DeleteFiles, OpenFile, RenameFile, GetStreamUrl, EventsOn } from '../api'
 
 const showModal = inject('showModal')
@@ -276,11 +276,25 @@ const scrollToFocused = () => {
   }, 10)
 }
 
-const handleKeydown = (e) => {
-  // Don't intercept if user is typing in an input
-  if (['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) return
+const rootEl = ref(null)
 
-  // Don't intercept if results isn't active/visible
+// The grid stays mounted (v-show) while other tabs are open, so it must check it is actually on screen.
+const isGridVisible = () => {
+  const el = rootEl.value
+  return !!el && (!!el.offsetParent || el.getClientRects().length > 0)
+}
+
+const overlayOpen = () => !!document.querySelector('.modal-overlay, .video-preview-overlay')
+
+const handleKeydown = (e) => {
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
+
+  // Don't intercept typing or native controls
+  const active = document.activeElement
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(active?.tagName) || active?.isContentEditable) return
+  if ((e.key === ' ' || e.key === 'Enter') && e.target?.closest?.('button, a[href], summary, [role="button"]')) return
+
+  if (props.preview || !isGridVisible() || overlayOpen()) return
   if (!results.value || results.value.length === 0) return
 
   const maxGroupIndex = displayGroups.value.length - 1
@@ -288,6 +302,7 @@ const handleKeydown = (e) => {
 
   const currentGroup = displayGroups.value[groupIndex]
   if (!currentGroup) return
+  if (fileIndex >= currentGroup.files.length) fileIndex = currentGroup.files.length - 1
 
   switch (e.key) {
     case 'ArrowDown':
@@ -414,12 +429,42 @@ const canExclude = computed(() => {
   return Object.keys(selectedItems.value).length >= 2
 })
 
-const loadResults = async (append = false) => {
-  if (loading.value) return
+// Groups hidden with "Remove from List" still exist on the server, so paging must skip past them.
+let clientHiddenGroups = 0
+let currentLoad = null
+let pendingFullReload = null
+
+// Overlapping calls are chained, never dropped: callers (e.g. the scan summary) await the data they asked for.
+const loadResults = (append = false) => {
+  if (currentLoad) {
+    if (append) return currentLoad
+    if (!pendingFullReload) {
+      pendingFullReload = currentLoad.then(() => {
+        pendingFullReload = null
+        return loadResults(false)
+      })
+    }
+    return pendingFullReload
+  }
+  currentLoad = fetchResultsPage(append).finally(() => {
+    currentLoad = null
+    nextTick(loadMoreIfNeeded)
+  })
+  return currentLoad
+}
+
+// The observer only fires on visibility changes, so a hit during a load must be re-checked once it ends.
+let sentinelVisible = false
+const loadMoreIfNeeded = () => {
+  if (sentinelVisible && !currentLoad && results.value.length < totalResults.value) loadResults(true)
+}
+
+const fetchResultsPage = async (append) => {
   loading.value = true
   try {
     const limit = props.preview ? 5 : 50
-    const offset = append ? results.value.length : 0
+    const offset = append ? results.value.length + clientHiddenGroups : 0
+    if (!append) clientHiddenGroups = 0
 
     // Settings only need refreshing on a full reload; re-reading on every scroll page
     // would overwrite display toggles the user just changed.
@@ -434,7 +479,7 @@ const loadResults = async (append = false) => {
       } else {
         results.value = res.items
       }
-      totalResults.value = res.total || 0
+      totalResults.value = Math.max((res.total || 0) - clientHiddenGroups, 0)
       totalFiles.value = res.total_files || 0
 
       if (!props.preview) {
@@ -445,9 +490,9 @@ const loadResults = async (append = false) => {
         expanded.value = newExpanded
       }
     } else {
-      results.value = []
-      totalResults.value = 0
-      totalFiles.value = 0
+      // Unexpected payload (e.g. an error body): keep what is on screen instead of blanking it.
+      console.error('Unexpected results response', res)
+      setStatus('Failed to load results')
     }
 
     if (s) {
@@ -480,9 +525,8 @@ onMounted(() => {
 
   if (!props.preview) {
     const observer = new IntersectionObserver((entries) => {
-      if (entries[0].isIntersecting && results.value.length < totalResults.value && !loading.value) {
-        loadResults(true)
-      }
+      sentinelVisible = entries[entries.length - 1].isIntersecting
+      loadMoreIfNeeded()
     }, { threshold: 0.1 })
 
     watch(scrollObserver, (el) => {
@@ -820,6 +864,7 @@ const deleteItem = async (path) => {
     } catch (e) {
       console.error(e)
       showModal({ title: 'Delete Failed', message: String(e), type: 'alert' })
+      loadResults() // some files may have been deleted before the failure
     }
   }
 }
@@ -982,6 +1027,7 @@ const deleteSelected = async () => {
       console.error('Delete failed', e)
       setStatus(`Failed to delete: ${e}`, 5000)
       showModal({ title: 'Delete Failed', message: String(e), type: 'alert' })
+      loadResults() // some files may have been deleted before the failure
     }
   }
 }
@@ -1051,6 +1097,7 @@ const markNotMatch = async () => {
     console.error('Mark Not Match failed', e)
     setStatus(`Failed: ${e}`, 5000)
     showModal({ title: 'Error', message: String(e), type: 'alert' })
+    loadResults() // earlier exclusions in the batch may have succeeded
   }
 }
 
@@ -1076,6 +1123,7 @@ const removeFromList = () => {
     }
   })
 
+  clientHiddenGroups += groupsToRemoveIndices.length
   groupsToRemoveIndices.sort((a, b) => b - a).forEach(idx => {
     results.value.splice(idx, 1)
   })
