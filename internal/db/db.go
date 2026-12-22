@@ -145,6 +145,28 @@ func New(path string) (*Database, error) {
 	return d, nil
 }
 
+// OpenReadOnly opens an existing database without migrating, enabling WAL or writing
+// anything, for analysis tools that must never modify the file.
+func OpenReadOnly(path string) (*Database, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	conn, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return nil, fmt.Errorf("failed to open database: %w", err)
+	}
+	conn.SetMaxOpenConns(1)
+	if err := vec.Register(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("failed to register sqlite-vec: %w", err)
+	}
+	if err := conn.Ping(); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("failed to open database read-only: %w", err)
+	}
+	return &Database{conn: conn, path: path}, nil
+}
+
 func (d *Database) Close() error {
 	return d.conn.Close()
 }
@@ -641,8 +663,21 @@ func (d *Database) LoadNeuralEmbeddingsForFileIDs(ids []int64) (map[int64][][]fl
 	return out, nil
 }
 
-func (d *Database) GetAllCentroids() (map[int64][]float32, error) {
-	rows, err := d.conn.Query(fmt.Sprintf("SELECT id, embedding FROM %s WHERE dataset_id = 'centroids'", centroidShadowTable))
+// GetCentroids returns the per-file mean embedding (one vector per file) for modelID,
+// keyed by file ID. Centroids of other models are never returned: they live in the same
+// table under a "<model>:<id>" namespace and have a different dimension and score scale.
+func (d *Database) GetCentroids(modelID string) (map[int64][]float32, error) {
+	var query string
+	var args []any
+	if modelID == "" || modelID == neural.DefaultModelID {
+		// Default-model ids are bare numbers; digits all sort before ':'.
+		query = fmt.Sprintf("SELECT id, embedding FROM %s WHERE dataset_id = 'centroids' AND id >= '0' AND id < ':'", centroidShadowTable)
+	} else {
+		// ';' is ASCII ':' + 1, so this range covers exactly the "<model>:" prefix.
+		query = fmt.Sprintf("SELECT id, embedding FROM %s WHERE dataset_id = 'centroids' AND id >= ? AND id < ?", centroidShadowTable)
+		args = []any{modelID + ":", modelID + ";"}
+	}
+	rows, err := d.conn.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -653,10 +688,10 @@ func (d *Database) GetAllCentroids() (map[int64][]float32, error) {
 		var docID string
 		var blob []byte
 		if err := rows.Scan(&docID, &blob); err != nil {
-			continue
+			return nil, err
 		}
-		fileID, err := strconv.ParseInt(docID, 10, 64)
-		if err != nil {
+		fileID, ok := parseFileIDFromDatasetID(docID)
+		if !ok {
 			continue
 		}
 		v, err := vector.DecodeEmbedding(blob)
@@ -1246,7 +1281,11 @@ func (d *Database) DeleteFiles(paths []string) (int64, error) {
 				continue
 			}
 			for _, spec := range neural.ListModelSpecs() {
-				if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = ?", embeddingsShadowTable), datasetIDForFileModel(fileID, spec.ID)); err != nil {
+				dsID := datasetIDForFileModel(fileID, spec.ID)
+				if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = ?", embeddingsShadowTable), dsID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = 'centroids' AND id = ?", centroidShadowTable), dsID); err != nil {
 					return err
 				}
 			}
@@ -1409,6 +1448,9 @@ func (d *Database) GetStats() (map[string]any, error) {
 
 func (d *Database) Reset() error {
 	if _, err := d.conn.Exec(fmt.Sprintf("DELETE FROM %s", embeddingsShadowTable)); err != nil {
+		return err
+	}
+	if _, err := d.conn.Exec(fmt.Sprintf("DELETE FROM %s", centroidShadowTable)); err != nil {
 		return err
 	}
 	if _, err := d.conn.Exec(`DELETE FROM vector_storage`); err != nil {
