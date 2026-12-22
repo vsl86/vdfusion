@@ -123,7 +123,11 @@
                     <img v-for="(t, ti) in getFileThumbs(file.path).slice(0, MAX_DISPLAY_THUMBS)" :key="ti" :src="t"
                       class="thumb-img" />
                     <div v-if="!getFileThumbs(file.path).length" class="thumb-placeholder">
-                      <button v-if="!settings.auto_fetch_thumbnails" class="fetch-btn"
+                      <button v-if="failedThumbs[file.path]" class="fetch-btn" :title="failedThumbs[file.path]"
+                        @click.stop="retryThumbnails(file)">
+                        Retry
+                      </button>
+                      <button v-else-if="!settings.auto_fetch_thumbnails" class="fetch-btn"
                         @click.stop="fetchFileThumbnails(file)">
                         Load
                       </button>
@@ -205,6 +209,7 @@ const totalResults = ref(0)
 const totalFiles = ref(0)
 const expanded = ref({})
 const thumbnails = ref({})
+const failedThumbs = ref({})
 const settings = ref({
   auto_fetch_thumbnails: true,
   thumbnails: 4,
@@ -452,6 +457,8 @@ const loadResults = async (append = false) => {
       settings.value = s
     }
 
+    prefetchExpandedThumbnails()
+
   } catch (e) {
     console.error('Error fetching results', e)
     setStatus('Failed to load results')
@@ -539,34 +546,76 @@ const cancelThumbnails = () => {
     abortController.value.abort()
     abortController.value = null
   }
+  isFetchingThumbnails.value = false
 }
 
-const fetchGroupThumbnails = async (group, signal) => {
-  for (const file of group.files) {
-    if (signal?.aborted) return
-    await fetchFileThumbnails(file, signal)
+// Thumbnail requests share one queue so expanding many groups cannot flood the backend,
+// and the same file is never requested twice at once.
+const MAX_CONCURRENT_THUMB_REQUESTS = 4
+const inFlightThumbs = new Map()
+const thumbWaiters = []
+let thumbActive = 0
+
+const withThumbSlot = async (fn) => {
+  if (thumbActive >= MAX_CONCURRENT_THUMB_REQUESTS) {
+    await new Promise(resolve => thumbWaiters.push(resolve)) // slot is handed over, not re-counted
+  } else {
+    thumbActive++
+  }
+  try {
+    return await fn()
+  } finally {
+    const next = thumbWaiters.shift()
+    if (next) next()
+    else thumbActive--
   }
 }
 
-const fetchFileThumbnails = async (file, signal) => {
-  if (!thumbnails.value[file.path]) {
-    try {
-      const count = Math.min(settings.value.thumbnails || 4, MAX_DISPLAY_THUMBS)
-      const thumbs = await GetThumbnails(file.path, file.duration, count, signal)
-      thumbnails.value[file.path] = thumbs
-    } catch (e) {
-      if (e.name !== 'AbortError') {
-        console.error('Error fetching thumbnails for', file.path, e)
-        thumbnails.value[file.path] = []
+const fetchGroupThumbnails = (group, signal) =>
+  Promise.all(group.files.map(file => fetchFileThumbnails(file, signal)))
+
+const fetchFileThumbnails = (file, signal) => {
+  if (thumbnails.value[file.path]) return Promise.resolve()
+  if (!inFlightThumbs.has(file.path)) {
+    const request = withThumbSlot(async () => {
+      try {
+        const count = Math.min(settings.value.thumbnails || 4, MAX_DISPLAY_THUMBS)
+        const thumbs = await GetThumbnails(file.path, file.duration, count, signal)
+        thumbnails.value[file.path] = thumbs || []
+        if (failedThumbs.value[file.path]) {
+          const { [file.path]: _gone, ...rest } = failedThumbs.value
+          failedThumbs.value = rest
+        }
+      } catch (e) {
+        if (e.name !== 'AbortError') {
+          console.error('Error fetching thumbnails for', file.path, e)
+          failedThumbs.value = { ...failedThumbs.value, [file.path]: String(e.message || e) }
+        }
       }
-    }
+    }).finally(() => inFlightThumbs.delete(file.path))
+    inFlightThumbs.set(file.path, request)
   }
+  return inFlightThumbs.get(file.path)
+}
+
+const retryThumbnails = (file) => {
+  const { [file.path]: _gone, ...rest } = failedThumbs.value
+  failedThumbs.value = rest
+  return fetchFileThumbnails(file)
+}
+
+const prefetchExpandedThumbnails = () => {
+  if (!settings.value.show_thumbnails || !settings.value.auto_fetch_thumbnails) return
+  results.value.forEach((group, i) => {
+    if (expanded.value[i] !== false) fetchGroupThumbnails(group)
+  })
 }
 
 const fetchAllThumbnails = async () => {
   cancelThumbnails()
-  abortController.value = new AbortController()
-  const signal = abortController.value.signal
+  const controller = new AbortController()
+  abortController.value = controller
+  const signal = controller.signal
 
   const allFiles = results.value.flatMap(group => group.files).filter(f => !thumbnails.value[f.path])
   if (allFiles.length === 0) return
@@ -574,25 +623,15 @@ const fetchAllThumbnails = async () => {
   isFetchingThumbnails.value = true
   thumbnailProgress.value = { current: 0, total: allFiles.length }
 
-  const concurrency = settings.value.concurrency || 4
-  const workers = []
-
-  for (let i = 0; i < concurrency; i++) {
-    workers.push((async () => {
-      while (allFiles.length > 0 && !signal.aborted) {
-        const file = allFiles.shift()
-        if (file) {
-          await fetchFileThumbnails(file, signal)
-          thumbnailProgress.value.current++
-        }
-      }
-    })())
-  }
-
   try {
-    await Promise.all(workers)
+    await Promise.all(allFiles.map(async (file) => {
+      if (signal.aborted) return
+      await fetchFileThumbnails(file, signal)
+      if (!signal.aborted) thumbnailProgress.value.current++
+    }))
   } finally {
-    if (!signal.aborted) {
+    if (abortController.value === controller) {
+      abortController.value = null
       isFetchingThumbnails.value = false
     }
   }
