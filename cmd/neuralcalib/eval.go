@@ -1,0 +1,263 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"sort"
+	"strings"
+
+	"vdfusion/internal/db"
+	"vdfusion/internal/engine"
+)
+
+// pairRec is one pair the comparison accepted, exported before a review session.
+type pairRec struct {
+	A, B   string  // paths
+	HA, HB string  // identifier hashes
+	Score  float64 // score under the model that proposed the pair
+}
+
+type pairLabel int
+
+const (
+	unlabeled pairLabel = iota
+	positive            // exactly one copy was deleted afterwards: a confirmed duplicate
+	negative            // newly marked "not a match"
+)
+
+// labelPair reads the user's review decision for a pair off the database as it is afterwards.
+func labelPair(p pairRec, existsAfter func(path string) bool, newlyIgnored func(ha, hb string) bool) pairLabel {
+	a, b := existsAfter(p.A), existsAfter(p.B)
+	switch {
+	case a != b:
+		return positive
+	case a && b && newlyIgnored(p.HA, p.HB):
+		return negative
+	}
+	return unlabeled
+}
+
+// auc is the probability that a random positive outscores a random negative (ties count half).
+func auc(pos, neg []float64) float64 {
+	if len(pos) == 0 || len(neg) == 0 {
+		return 0
+	}
+	sorted := append([]float64(nil), neg...)
+	sort.Float64s(sorted)
+	var wins float64
+	for _, p := range pos {
+		below := sort.SearchFloat64s(sorted, p)                                     // negatives strictly below p
+		upTo := sort.Search(len(sorted), func(i int) bool { return sorted[i] > p }) // negatives <= p
+		wins += float64(below) + 0.5*float64(upTo-below)
+	}
+	return wins / (float64(len(pos)) * float64(len(sorted)))
+}
+
+// fprAtRecall picks the threshold that keeps the given share of positives and returns
+// the share of negatives that still score at or above it (lower is better).
+func fprAtRecall(pos, neg []float64, recall float64) float64 {
+	if len(pos) == 0 || len(neg) == 0 {
+		return 0
+	}
+	sorted := append([]float64(nil), pos...)
+	sort.Float64s(sorted)
+	// the epsilon keeps values like (1-0.8)*5 = 0.9999999999999998 from truncating one place too low
+	idx := min(int(math.Floor((1-recall)*float64(len(sorted))+1e-9)), len(sorted)-1)
+	threshold := sorted[idx]
+	above := 0
+	for _, n := range neg {
+		if n >= threshold {
+			above++
+		}
+	}
+	return float64(above) / float64(len(neg))
+}
+
+func mean(v []float64) float64 {
+	if len(v) == 0 {
+		return 0
+	}
+	var s float64
+	for _, x := range v {
+		s += x
+	}
+	return s / float64(len(v))
+}
+
+type modelMetrics struct {
+	Model          string
+	Positives      int
+	Negatives      int
+	AUC            float64
+	FPRAt95        float64
+	FPRAt98        float64
+	MeanPositive   float64
+	MeanNegative   float64
+	PairsWithoutEm int // labeled pairs missing embeddings for this model
+}
+
+func groupKey(hashes []string) string {
+	h := append([]string(nil), hashes...)
+	sort.Strings(h)
+	return strings.Join(h, "|")
+}
+
+// runEval scores every pair the user labelled during a review under each model and reports how
+// well each model's scores separate "real duplicate" from "not a match". pre is the database
+// before the review (with every model's embeddings), post the database afterwards.
+func runEval(prePath, postPath, pairsPath string, models []string, w io.Writer) ([]modelMetrics, error) {
+	raw, err := os.ReadFile(pairsPath)
+	if err != nil {
+		return nil, err
+	}
+	var pairs []pairRec
+	if err := json.Unmarshal(raw, &pairs); err != nil {
+		return nil, err
+	}
+
+	pre, err := db.OpenReadOnly(prePath)
+	if err != nil {
+		return nil, err
+	}
+	defer pre.Close()
+	post, err := db.OpenReadOnly(postPath)
+	if err != nil {
+		return nil, err
+	}
+	defer post.Close()
+
+	postFiles, err := post.GetAllFiles()
+	if err != nil {
+		return nil, err
+	}
+	exists := make(map[string]bool, len(postFiles))
+	for _, f := range postFiles {
+		exists[f.Path] = true
+	}
+
+	preGroups, err := pre.GetIgnoredGroups()
+	if err != nil {
+		return nil, err
+	}
+	seenBefore := map[string]bool{}
+	for _, g := range preGroups {
+		seenBefore[groupKey(g.IdentifierHashes)] = true
+	}
+	postGroups, err := post.GetIgnoredGroups()
+	if err != nil {
+		return nil, err
+	}
+	newPair := map[string]map[string]bool{}
+	for _, g := range postGroups {
+		if seenBefore[groupKey(g.IdentifierHashes)] {
+			continue
+		}
+		for i := 0; i < len(g.IdentifierHashes); i++ {
+			for j := i + 1; j < len(g.IdentifierHashes); j++ {
+				x, y := g.IdentifierHashes[i], g.IdentifierHashes[j]
+				if newPair[x] == nil {
+					newPair[x] = map[string]bool{}
+				}
+				if newPair[y] == nil {
+					newPair[y] = map[string]bool{}
+				}
+				newPair[x][y], newPair[y][x] = true, true
+			}
+		}
+	}
+
+	labels := make([]pairLabel, len(pairs))
+	var nPos, nNeg int
+	for i, p := range pairs {
+		labels[i] = labelPair(p, func(path string) bool { return exists[path] }, func(a, b string) bool { return newPair[a][b] })
+		switch labels[i] {
+		case positive:
+			nPos++
+		case negative:
+			nNeg++
+		}
+	}
+	fmt.Fprintf(w, "pairs exported: %d | confirmed duplicates: %d | marked not-a-match: %d | unreviewed: %d\n",
+		len(pairs), nPos, nNeg, len(pairs)-nPos-nNeg)
+	if nPos == 0 || nNeg == 0 {
+		return nil, fmt.Errorf("need at least one confirmed duplicate and one not-a-match pair to compare models")
+	}
+
+	// Score each labeled pair under each model.
+	scores := make([]map[int]float64, len(models))
+	missing := make([]int, len(models))
+	for mi, m := range models {
+		pre.UseModelInMemory(m)
+		cache := map[string][][]float32{}
+		embOf := func(path string) [][]float32 {
+			if e, ok := cache[path]; ok {
+				return e
+			}
+			var e [][]float32
+			if rec, err := pre.GetFileByPath(path); err == nil && rec != nil {
+				e = rec.NeuralEmbeddings
+			}
+			cache[path] = e
+			return e
+		}
+		scores[mi] = map[int]float64{}
+		for i, p := range pairs {
+			if labels[i] == unlabeled {
+				continue
+			}
+			if s, ok := engine.PairScore(embOf(p.A), embOf(p.B)); ok {
+				scores[mi][i] = s
+			} else {
+				missing[mi]++
+			}
+		}
+	}
+
+	// Compare on the pairs every model could score, so the models face the same cases.
+	var common []int
+	for i := range pairs {
+		if labels[i] == unlabeled {
+			continue
+		}
+		all := true
+		for mi := range models {
+			if _, ok := scores[mi][i]; !ok {
+				all = false
+			}
+		}
+		if all {
+			common = append(common, i)
+		}
+	}
+
+	var out []modelMetrics
+	fmt.Fprintf(w, "scored under every model: %d pairs\n\n", len(common))
+	fmt.Fprintf(w, "%-16s %5s %5s %7s %9s %9s %9s %9s\n", "model", "pos", "neg", "AUC", "FPR@95%", "FPR@98%", "mean+", "mean-")
+	for mi, m := range models {
+		var pos, neg []float64
+		for _, i := range common {
+			if labels[i] == positive {
+				pos = append(pos, scores[mi][i])
+			} else {
+				neg = append(neg, scores[mi][i])
+			}
+		}
+		mm := modelMetrics{
+			Model: m, Positives: len(pos), Negatives: len(neg),
+			AUC: auc(pos, neg), FPRAt95: fprAtRecall(pos, neg, 0.95), FPRAt98: fprAtRecall(pos, neg, 0.98),
+			MeanPositive: mean(pos), MeanNegative: mean(neg), PairsWithoutEm: missing[mi],
+		}
+		out = append(out, mm)
+		fmt.Fprintf(w, "%-16s %5d %5d %7.3f %8.1f%% %8.1f%% %9.3f %9.3f\n", m, mm.Positives, mm.Negatives, mm.AUC,
+			mm.FPRAt95*100, mm.FPRAt98*100, mm.MeanPositive, mm.MeanNegative)
+		if mm.PairsWithoutEm > 0 {
+			fmt.Fprintf(w, "  (%d labeled pairs had no %s embeddings and were left out)\n", mm.PairsWithoutEm, m)
+		}
+	}
+	fmt.Fprintln(w, "\nAUC: chance a real duplicate outscores a false match (1.0 = perfect, 0.5 = coin flip).")
+	fmt.Fprintln(w, "FPR@95%: share of false matches still accepted at a threshold that keeps 95% of real duplicates.")
+	return out, nil
+}

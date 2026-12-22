@@ -41,20 +41,25 @@ func (c *consoleReporter) BroadcastProgress(cur, total int, phase, _ string, _, 
 
 func main() {
 	var (
-		dbPath   = flag.String("db", "", "library database (opened read-only)")
-		model    = flag.String("model", "", "neural model id (default: the database's active model)")
-		percent  = flag.Float64("percent", 96, "similarity threshold, as in Settings")
-		durDiff  = flag.Float64("dur-diff", 20, "allowed duration difference in percent")
-		gate     = flag.Float64("gate", 60, "neural pHash gate")
-		workers  = flag.Int("workers", runtime.NumCPU(), "comparison workers")
-		peak     = flag.Bool("peak", true, "use peak-frame verification")
-		slack    = flag.Float64("slack", -1, "peak-frame cross-quality slack below the threshold (negative = default)")
-		capN     = flag.Int("cap", 0, "largest cluster to group (0 = engine default of 500)")
-		sweep    = flag.String("sweep", "", "comma-separated slack values: compare accepted pairs across them (implies -no-ignore)")
-		noIgnore = flag.Bool("no-ignore", false, "do not apply the blacklist, and report how many known-false groups resurface")
-		lazy     = flag.Bool("lazy", false, "load embeddings per file on demand, like the scanner does, instead of all up front")
-		out      = flag.String("out", "", "write resulting groups (JSON) here")
-		diff     = flag.Bool("diff", false, "compare two group files given as arguments")
+		dbPath    = flag.String("db", "", "library database (opened read-only)")
+		model     = flag.String("model", "", "neural model id (default: the database's active model)")
+		percent   = flag.Float64("percent", 96, "similarity threshold, as in Settings")
+		durDiff   = flag.Float64("dur-diff", 20, "allowed duration difference in percent")
+		gate      = flag.Float64("gate", 60, "neural pHash gate")
+		workers   = flag.Int("workers", runtime.NumCPU(), "comparison workers")
+		peak      = flag.Bool("peak", true, "use peak-frame verification")
+		slack     = flag.Float64("slack", -1, "peak-frame cross-quality slack below the threshold (negative = default)")
+		capN      = flag.Int("cap", 0, "largest cluster to group (0 = engine default of 500)")
+		exportOut = flag.String("export-pairs", "", "write the pairs the comparison accepts (JSON) before a review session")
+		evalPairs = flag.String("eval", "", "score a pair export against the user's review: needs -pre and -post")
+		prePath   = flag.String("pre", "", "database before the review (all models' embeddings)")
+		postPath  = flag.String("post", "", "database after the review")
+		models    = flag.String("models", "clip-vit-b32,dinov2-vits14", "models to compare with -eval")
+		sweep     = flag.String("sweep", "", "comma-separated slack values: compare accepted pairs across them (implies -no-ignore)")
+		noIgnore  = flag.Bool("no-ignore", false, "do not apply the blacklist, and report how many known-false groups resurface")
+		lazy      = flag.Bool("lazy", false, "load embeddings per file on demand, like the scanner does, instead of all up front")
+		out       = flag.String("out", "", "write resulting groups (JSON) here")
+		diff      = flag.Bool("diff", false, "compare two group files given as arguments")
 	)
 	flag.Parse()
 
@@ -63,6 +68,15 @@ func main() {
 			fail("usage: neuralcalib -diff a.json b.json")
 		}
 		runDiff(flag.Arg(0), flag.Arg(1))
+		return
+	}
+	if *evalPairs != "" {
+		if *prePath == "" || *postPath == "" {
+			fail("-eval needs -pre and -post")
+		}
+		if _, err := runEval(*prePath, *postPath, *evalPairs, strings.Split(*models, ","), os.Stdout); err != nil {
+			fail(err.Error())
+		}
 		return
 	}
 	if *dbPath == "" {
@@ -115,6 +129,12 @@ func main() {
 	e := engine.NewComparisonEngine(d)
 	e.SetPeakVerification(*peak)
 	e.SetTuning(*slack, *capN)
+	var exported []pairRec
+	if *exportOut != "" {
+		e.SetEdgeHook(func(a, b *db.FileRecord, score float64) {
+			exported = append(exported, pairRec{A: a.Path, B: b.Path, HA: a.GetIdentifierHash(), HB: b.GetIdentifierHash(), Score: score})
+		})
+	}
 
 	fmt.Printf("comparing: percent=%.1f peak=%v workers=%d\n", *percent, *peak, *workers)
 	t1 := time.Now()
@@ -123,6 +143,13 @@ func main() {
 
 	if *noIgnore {
 		reportContamination(groups, records, known)
+	}
+	if *exportOut != "" {
+		b, _ := json.Marshal(exported)
+		if err := os.WriteFile(*exportOut, b, 0o600); err != nil {
+			fail(err.Error())
+		}
+		fmt.Printf("exported %d accepted pairs to %s\n", len(exported), *exportOut)
 	}
 
 	var result [][]string

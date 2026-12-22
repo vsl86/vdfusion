@@ -86,6 +86,16 @@ func (e *ComparisonEngine) SetDatabase(d *db.Database) {
 	e.db = d
 }
 
+// PairScore returns the trim-tolerant similarity of two embedding timelines on the same
+// [0,1] scale the comparison itself uses. ok is false when the timelines cannot be compared.
+func PairScore(a, b [][]float32) (score float64, ok bool) {
+	m, ok := (&ComparisonEngine{}).neuralSimilarity(a, b, 1.0)
+	if !ok {
+		return 0, false
+	}
+	return (m.avg + 1.0) / 2.0, true
+}
+
 func (e *ComparisonEngine) getOrLoadEmbeddings(r *db.FileRecord) [][]float32 {
 	if len(r.NeuralEmbeddings) > 0 {
 		return r.NeuralEmbeddings

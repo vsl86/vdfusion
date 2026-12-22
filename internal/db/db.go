@@ -861,6 +861,17 @@ func (d *Database) GetNeuralModel() string {
 	return m
 }
 
+// UseModelInMemory selects which model's embeddings the read methods return without
+// persisting anything, so analysis tools can read several models from a read-only database.
+func (d *Database) UseModelInMemory(modelID string) {
+	if modelID == "" {
+		modelID = neural.DefaultModelID
+	}
+	d.modelMu.Lock()
+	d.activeModel = modelID
+	d.modelMu.Unlock()
+}
+
 // SetNeuralModel records the active neural model ID in the DB metadata table.
 func (d *Database) SetNeuralModel(modelID string) error {
 	if modelID == "" {
