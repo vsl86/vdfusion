@@ -190,7 +190,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, inject, watch } from 'vue'
-import { GetResults, GetThumbnails, GetSettings, ExcludeGroup, DeleteFiles, OpenFile, RenameFile, GetStreamUrl, EventsOn } from '../api'
+import { GetResults, GetThumbnails, GetSettings, SaveSettings, ExcludeGroup, DeleteFiles, OpenFile, RenameFile, GetStreamUrl, EventsOn } from '../api'
 
 const showModal = inject('showModal')
 
@@ -416,9 +416,11 @@ const loadResults = async (append = false) => {
     const limit = props.preview ? 5 : 50
     const offset = append ? results.value.length : 0
 
+    // Settings only need refreshing on a full reload; re-reading on every scroll page
+    // would overwrite display toggles the user just changed.
     const [res, s] = await Promise.all([
       GetResults(offset, limit),
-      GetSettings()
+      append ? Promise.resolve(null) : GetSettings()
     ])
 
     if (res && res.items) {

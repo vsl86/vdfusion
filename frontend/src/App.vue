@@ -735,7 +735,6 @@ const startScan = async () => {
 }
 
 const stopScan = async () => {
-  scanning.value = false
   scanState.value = { ...scanState.value, phase: 'stopping' }
   try {
     await StopScan()
@@ -746,6 +745,7 @@ const stopScan = async () => {
       try {
         const st = await GetScanStatus()
         if (st && !st.running) {
+          scanning.value = false
           scanState.value = { ...scanState.value, phase: 'stopped' }
           fetchStats()
           break
@@ -754,6 +754,7 @@ const stopScan = async () => {
     }
   } catch (e) {
     console.error('Failed to stop scan:', e)
+    scanning.value = false
     scanState.value = { ...scanState.value, phase: 'stopped' }
   }
 }
