@@ -22,10 +22,60 @@ import (
 type ComparisonEngine struct {
 	db       *db.Database
 	embCache sync.Map
+
+	peakOff bool // tools/tests: decide on the average score alone, as before peak-frame verification
+
+	edgeHook func(a, b *db.FileRecord, score float64) // tools/tests: called for every accepted pair
+
+	// slackValue is the cross-quality slack for the model in use, resolved at the start of Compare.
+	slackValue    float64
+	slackOverride *float64 // tools/tests: replaces the model's slack
+	clusterCap    int      // tools/tests: replaces defaultClusterCap (<= 0 keeps the default)
+}
+
+const defaultClusterCap = 500
+
+// SetTuning lets tools and tests override the cross-quality slack (negative keeps the
+// default) and the largest connected cluster that is grouped (<= 0 keeps the default).
+func (e *ComparisonEngine) SetTuning(slack float64, clusterCap int) {
+	e.slackOverride = nil
+	if slack >= 0 {
+		e.slackOverride = &slack
+	}
+	e.clusterCap = clusterCap
+}
+
+// SetEdgeHook reports every pair the comparison accepts, with its score. Calls are serialised.
+func (e *ComparisonEngine) SetEdgeHook(h func(a, b *db.FileRecord, score float64)) {
+	e.edgeHook = h
+}
+
+func (e *ComparisonEngine) slack() float64 {
+	if e.slackOverride != nil {
+		return *e.slackOverride
+	}
+	return e.slackValue
+}
+
+// resolveSlack picks the cross-quality slack for the model in use.
+func (e *ComparisonEngine) resolveSlack(cfg config.Settings) float64 {
+	modelID := cfg.NeuralModel
+	if modelID == "" && e.db != nil {
+		modelID = e.db.GetNeuralModel()
+	}
+	if spec, err := neural.GetModelSpec(modelID); err == nil {
+		return spec.CrossQualitySlack
+	}
+	return defaultCrossQualitySlack
+}
+
+// SetPeakVerification toggles the peak-frame rules; it exists so tools can measure their effect.
+func (e *ComparisonEngine) SetPeakVerification(enabled bool) {
+	e.peakOff = !enabled
 }
 
 func NewComparisonEngine(d ...*db.Database) *ComparisonEngine {
-	e := &ComparisonEngine{}
+	e := &ComparisonEngine{slackValue: defaultCrossQualitySlack}
 	if len(d) > 0 {
 		e.db = d[0]
 	}
@@ -67,6 +117,8 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 	// Reset per-scan embedding cache so switching neural models between scans
 	// never serves vectors from a previously active model.
 	e.embCache = sync.Map{}
+
+	e.slackValue = e.resolveSlack(cfg)
 
 	ignoredPairs := make(map[string]map[string]bool)
 	for _, ig := range ignoredGroups {
@@ -113,7 +165,7 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 	}
 
 	adj := make(map[int][]int)
-	edges := make(chan [2]int, 65536)
+	edges := make(chan matchEdge, 65536)
 	var aggWG sync.WaitGroup
 	aggWG.Add(1)
 	go func() {
@@ -124,7 +176,10 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 				if !ok {
 					return
 				}
-				i, j := p[0], p[1]
+				i, j := p.i, p.j
+				if e.edgeHook != nil {
+					e.edgeHook(&records[i], &records[j], p.score)
+				}
 				adj[i] = append(adj[i], j)
 				adj[j] = append(adj[j], i)
 				union(i, j)
@@ -282,14 +337,25 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 	}
 
 	var results []DuplicateGroup
+	largestCluster := 0
+	defer func() {
+		if reporter != nil {
+			reporter.BroadcastLog("info", fmt.Sprintf("Comparison: largest connected cluster = %d files", largestCluster))
+		}
+	}()
 	for _, cluster := range clusters {
 		if len(cluster) < 2 {
 			continue
 		}
 
-		if len(cluster) > 500 {
+		largestCluster = max(largestCluster, len(cluster))
+		clusterLimit := e.clusterCap
+		if clusterLimit <= 0 {
+			clusterLimit = defaultClusterCap
+		}
+		if len(cluster) > clusterLimit {
 			log.Printf("ComparisonEngine: Cap reached for cluster of size %d.", len(cluster))
-			cluster = cluster[:500]
+			cluster = cluster[:clusterLimit]
 		}
 
 		hasIgnored := false
@@ -362,6 +428,11 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 	return finalResults
 }
 
+type matchEdge struct {
+	i, j  int
+	score float64
+}
+
 type counters struct {
 	comp           int
 	skipD          int
@@ -369,9 +440,10 @@ type counters struct {
 	neuralComp     int
 	neuralGateSkip int
 	maxSim         float64
+	_              [64]byte // keep per-worker counters on separate cache lines
 }
 
-func (e *ComparisonEngine) comparePair(r, comp *db.FileRecord, i, j int, maxTol float64, ignoredPairs map[string]map[string]bool, local *counters, edges chan [2]int, cfg config.Settings) bool {
+func (e *ComparisonEngine) comparePair(r, comp *db.FileRecord, i, j int, maxTol float64, ignoredPairs map[string]map[string]bool, local *counters, edges chan matchEdge, cfg config.Settings) bool {
 	diff := math.Abs(comp.Duration - r.Duration)
 	hashI := r.GetIdentifierHash()
 	hashJ := comp.GetIdentifierHash()
@@ -390,7 +462,7 @@ func (e *ComparisonEngine) comparePair(r, comp *db.FileRecord, i, j int, maxTol 
 		local.maxSim = score
 	}
 	if isDup {
-		edges <- [2]int{i, j}
+		edges <- matchEdge{i: i, j: j, score: score}
 		return true
 	}
 	local.skipH++
@@ -460,10 +532,10 @@ func (e *ComparisonEngine) isDuplicate(a, b *db.FileRecord, cfg config.Settings)
 // that threshold against (CLIP, DINOv2, ...). At the default 96% these reproduce the
 // values originally calibrated on CLIP: peak 96.5%, strong average 97.0%, floor 94.0%.
 const (
-	peakMargin        = 0.005 // a frame is a "peak" when its normalised score >= required + peakMargin
-	strongAvgMargin   = 0.010 // an average this far above required needs no peak frames
-	crossQualitySlack = 0.020 // pairs up to this far below required may pass on strong peaks
-	peakWaiverAbove   = 0.965 // at thresholds this strict the average alone is trusted
+	peakMargin               = 0.005 // a frame is a "peak" when its normalised score >= required + peakMargin
+	strongAvgMargin          = 0.010 // an average this far above required needs no peak frames
+	defaultCrossQualitySlack = 0.020 // used when the model is unknown; models set their own (neural.ModelSpec)
+	peakWaiverAbove          = 0.965 // at thresholds this strict the average alone is trusted
 )
 
 // peakCosine converts the peak bar from normalised [0,1] score to raw cosine.
@@ -499,7 +571,7 @@ func (e *ComparisonEngine) isDuplicateWithStats(a, b *db.FileRecord, cfg config.
 			normScore := (match.avg + 1.0) / 2.0
 
 			isDup := false
-			if match.overlap < 4 {
+			if e.peakOff || match.overlap < 4 {
 				// For very short sequences (1-3 frames), rely strictly on average score.
 				isDup = normScore >= required
 			} else {
@@ -512,7 +584,7 @@ func (e *ComparisonEngine) isDuplicateWithStats(a, b *db.FileRecord, cfg config.
 					if normScore >= required+strongAvgMargin || required > peakWaiverAbove || match.peakCount >= minRequiredPeaks {
 						isDup = true
 					}
-				} else if normScore >= required-crossQualitySlack && match.peakCount >= strongPeakMin {
+				} else if normScore >= required-e.slack() && match.peakCount >= strongPeakMin {
 					// Cross-quality duplicates (e.g. 1440p vs 480p DivX) have compression blur
 					// on motion frames lowering the average, but contain multiple sharp peak frames
 					// that definitively identify the same scene.

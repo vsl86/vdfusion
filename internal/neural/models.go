@@ -22,6 +22,12 @@ type ModelSpec struct {
 	PreferredOutput string     `json:"-"`
 	ZipURL          string     `json:"-"`
 	ApproxSizeMB    int        `json:"approx_size_mb"`
+
+	// CrossQualitySlack is how far (in normalised score) below the user's threshold a pair may
+	// still be accepted when enough individual frames match sharply (peak-frame verification).
+	// Score distributions differ per model, so this is calibrated per model with cmd/neuralcalib;
+	// 0 turns the relaxation off for that model.
+	CrossQualitySlack float64 `json:"-"`
 }
 
 var supportedModels = map[string]ModelSpec{
@@ -38,6 +44,8 @@ var supportedModels = map[string]ModelSpec{
 		PreferredOutput: "image_embeds",
 		ZipURL:          "https://github.com/vsl86/vdfusion/releases/download/latest/clip-vit-b32-visual_fp16_bs1.zip",
 		ApproxSizeMB:    155,
+		// Calibrated on CLIP at a 96% threshold.
+		CrossQualitySlack: 0.02,
 	},
 	ModelDINOv2Small: {
 		ID:              ModelDINOv2Small,
@@ -52,6 +60,9 @@ var supportedModels = map[string]ModelSpec{
 		PreferredOutput: "last_hidden_state",
 		ZipURL:          "https://github.com/vsl86/vdfusion/releases/download/latest/dinov2-vits14_fp16_bs1.zip",
 		ApproxSizeMB:    45,
+		// Off: on a 56k-file library at 84% a 2-point slack accepted 75% of all pairs in that band and
+		// tripled the groups, because frame scores spread much wider than CLIP's. See cmd/neuralcalib.
+		CrossQualitySlack: 0,
 	},
 }
 
