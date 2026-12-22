@@ -584,3 +584,78 @@ func TestExportToIncludesRecentWrites(t *testing.T) {
 		t.Fatalf("expected 1 record in export, got %d (err=%v)", len(recs), err)
 	}
 }
+
+func storeBothModels(t *testing.T, d *Database, path string) int64 {
+	t.Helper()
+	if err := d.UpsertFile(path, 1, 2, 10, 0, 0, []uint64{1}, "h264", 0, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := d.GetFileByPath(path)
+	if err != nil || rec == nil {
+		t.Fatalf("GetFileByPath: %v", err)
+	}
+	unit := func(dim int) [][]float32 {
+		v := make([]float32, dim)
+		v[0] = 1
+		return [][]float32{v, v}
+	}
+	if err := d.SetNeuralModel(neural.ModelCLIPViTB32); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateNeuralEmbeddings(path, neural.PackEmbeddings(unit(512))); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetNeuralModel(neural.ModelDINOv2Small); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateNeuralEmbeddings(path, neural.PackEmbeddings(unit(384))); err != nil {
+		t.Fatal(err)
+	}
+	return rec.ID
+}
+
+func TestGetCentroidsIsolatesModels(t *testing.T) {
+	d := openTestDB(t)
+	id := storeBothModels(t, d, "/v/a.mp4")
+
+	dino, err := d.GetCentroids(neural.ModelDINOv2Small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := dino[id]; len(dino) != 1 || len(v) != 384 {
+		t.Fatalf("dinov2 centroids: want 1 entry of dim 384 for file %d, got %d entries (dim %d)", id, len(dino), len(v))
+	}
+	clip, err := d.GetCentroids(neural.ModelCLIPViTB32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := clip[id]; len(clip) != 1 || len(v) != 512 {
+		t.Fatalf("clip centroids: want 1 entry of dim 512 for file %d, got %d entries (dim %d)", id, len(clip), len(v))
+	}
+	if empty, _ := d.GetCentroids(""); len(empty) != 1 || len(empty[id]) != 512 {
+		t.Errorf("empty model id must mean the default (CLIP) model")
+	}
+}
+
+func TestDeleteFilesAndResetRemoveCentroids(t *testing.T) {
+	d := openTestDB(t)
+	storeBothModels(t, d, "/v/a.mp4")
+	storeBothModels(t, d, "/v/b.mp4")
+
+	if n, err := d.DeleteFiles([]string{"/v/a.mp4"}); err != nil || n != 1 {
+		t.Fatalf("DeleteFiles: n=%d err=%v", n, err)
+	}
+	for _, m := range []string{neural.ModelCLIPViTB32, neural.ModelDINOv2Small} {
+		if c, _ := d.GetCentroids(m); len(c) != 1 {
+			t.Errorf("%s: want 1 centroid left after deleting one file, got %d", m, len(c))
+		}
+	}
+	if err := d.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{neural.ModelCLIPViTB32, neural.ModelDINOv2Small} {
+		if c, _ := d.GetCentroids(m); len(c) != 0 {
+			t.Errorf("%s: Reset must clear centroids, got %d", m, len(c))
+		}
+	}
+}
