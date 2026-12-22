@@ -40,6 +40,7 @@ type Server struct {
 	scanner        *engine.Scanner
 	resultsManager *engine.ResultsManager
 	settings       *config.SettingsManager
+	keys           *AccessKeys
 	Assets         embed.FS
 }
 
@@ -63,6 +64,7 @@ func NewServer(database *db.Database, hub *Hub, scanner *engine.Scanner, results
 
 func (s *Server) setupMiddleware() {
 	s.Router.Use(s.quietLogger)
+	s.Router.Use(s.accessKeyMiddleware)
 	s.Router.Use(middleware.Recoverer)
 	s.Router.Use(cors.Handler(cors.Options{
 		AllowedOrigins: []string{"*"},
@@ -102,6 +104,8 @@ func (s *Server) setupRoutes() {
 		r.Get("/neural/local-status", s.handleGetLocalNeuralStatus)
 		r.Post("/neural/download", s.handleDownloadNeuralModel)
 		r.Post("/neural/switch-model", s.handleSwitchNeuralModel)
+		r.Get("/auth/key", s.handleGetAccessKey)
+		r.Post("/auth/rotate", s.handleRotateAccessKey)
 	})
 
 	// Static assets (built frontend)
@@ -689,7 +693,7 @@ func (s *Server) quietLogger(next http.Handler) http.Handler {
 			}
 
 			log.Printf("\"%s %s %s\" from %s - %d %dB in %v",
-				r.Method, r.URL.RequestURI(), r.Proto, r.RemoteAddr,
+				r.Method, redactKey(r.URL.RequestURI()), r.Proto, r.RemoteAddr,
 				status, ww.BytesWritten(), time.Since(t1),
 			)
 		}()
