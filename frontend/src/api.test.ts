@@ -119,4 +119,22 @@ describe('API Service (Web Mode)', () => {
         expect(new Headers(init.headers).get('Authorization')).toBe('Bearer amber-river-tiger');
         expect(api.GetStreamUrl('/a.mp4')).toContain('key=amber-river-tiger');
     });
+    it('waits for the access key gate on 401 and retries with the submitted key', async () => {
+        const api = await import('./api');
+        vi.mocked(global.fetch)
+            .mockResolvedValueOnce({ status: 401, ok: false, json: async () => ({}) } as Response)
+            .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ include_list: [] }) } as Response);
+
+        const pending = api.GetSettings();
+        await new Promise(r => setTimeout(r, 0));
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+
+        api.submitAccessKey('  maple-otter-cedar ');
+        await pending;
+
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+        const retryInit = vi.mocked(global.fetch).mock.calls[1][1] as RequestInit;
+        expect(new Headers(retryInit.headers).get('Authorization')).toBe('Bearer maple-otter-cedar');
+        expect(api.GetStreamUrl('/a.mp4')).toContain('key=maple-otter-cedar');
+    });
 });

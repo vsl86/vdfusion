@@ -1,5 +1,6 @@
 <template>
   <div class="app-shell">
+    <AccessKeyGate />
     <!-- Top Navigation -->
     <nav class="top-nav">
       <div class="nav-left">
@@ -284,6 +285,7 @@
 
 <script setup>
 import { ref, onMounted, watch, watchEffect } from 'vue'
+import AccessKeyGate from './components/AccessKeyGate.vue'
 import { StartScan, StopScan, EventsOn, GetScanStatus, GetSuspiciousFiles, GetStats, CheckDependencies, DownloadDependencies, getConnectionConfig, GetDebugInfo, GetResults } from './api'
 
 import ScanSettings from './components/ScanSettings.vue'
