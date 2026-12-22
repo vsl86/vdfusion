@@ -503,21 +503,32 @@ func (a *App) RenameFile(oldPath string, newPath string) error {
 func (a *App) DeleteFiles(paths []string) error {
 	fmt.Printf("Backend: Deleting %d files\n", len(paths))
 	a.reporter.BroadcastLog("warning", fmt.Sprintf("Deleting %d files from disk", len(paths)))
+	// Only forget files that are really gone: a failed delete must stay in the DB and the results.
+	var deleted, failed []string
 	for _, p := range paths {
 		err := os.Remove(p)
 		if err != nil && !os.IsNotExist(err) {
 			fmt.Printf("Error deleting file from disk %s: %v\n", p, err)
 			a.reporter.BroadcastLog("error", fmt.Sprintf("Failed to delete from disk: %s", filepath.Base(p)))
+			failed = append(failed, fmt.Sprintf("%s (%v)", filepath.Base(p), err))
+			continue
 		}
-		err = a.db.DeleteFile(p)
-		if err != nil {
+		if err := a.db.DeleteFile(p); err != nil {
 			fmt.Printf("Error deleting file from DB %s: %v\n", p, err)
 		} else {
 			a.reporter.BroadcastLog("success", fmt.Sprintf("Deleted: %s", filepath.Base(p)))
 		}
+		deleted = append(deleted, p)
 	}
-	a.resultsManager.RemoveFiles(paths)
+	a.resultsManager.RemoveFiles(deleted)
 	a.reporter.BroadcastResultsUpdated("deleted", a.resultsManager.Count())
+	if len(failed) > 0 {
+		shown := failed
+		if len(shown) > 3 {
+			shown = append(shown[:3:3], fmt.Sprintf("and %d more", len(failed)-3))
+		}
+		return fmt.Errorf("failed to delete %d of %d file(s): %s", len(failed), len(paths), strings.Join(shown, "; "))
+	}
 	return nil
 }
 
