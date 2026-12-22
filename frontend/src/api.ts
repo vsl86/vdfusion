@@ -391,18 +391,22 @@ export async function GetScanStatus(): Promise<ScanStatus> {
     return authedFetch(`${apiBase}/api/scan/status`).then(r => r.json()).then(normalize);
 }
 
-export async function GetServerAccessKey(): Promise<string> {
+export async function GetServerAccessKey(): Promise<{ key: string; is_default: boolean }> {
     const r = await authedFetch(`${apiBase}/api/auth/key`);
     if (!r.ok) throw new Error(`Failed to load access key (${r.status})`);
-    return (await r.json()).key;
+    return r.json();
 }
 
-export async function RotateServerAccessKey(): Promise<string> {
-    const r = await authedFetch(`${apiBase}/api/auth/rotate`, { method: 'POST' });
-    if (!r.ok) throw new Error(`Failed to rotate access key (${r.status})`);
-    const key = (await r.json()).key as string;
-    setAccessKey(key);
-    return key;
+export async function SetServerAccessKey(key: string): Promise<{ key: string; is_default: boolean }> {
+    const r = await authedFetch(`${apiBase}/api/auth/key`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key }),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || `Failed to change access key (${r.status})`);
+    setAccessKey(body.key);
+    return body;
 }
 
 export async function GetSettings(): Promise<config.Settings> {

@@ -13,10 +13,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"time"
-	goruntime "runtime"
 
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
@@ -67,9 +67,9 @@ func (s *Server) setupMiddleware() {
 	s.Router.Use(s.accessKeyMiddleware)
 	s.Router.Use(middleware.Recoverer)
 	s.Router.Use(cors.Handler(cors.Options{
-		AllowedOrigins: []string{"*"},
-		AllowedMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowedHeaders: []string{"Accept", "Authorization", "Content-Type"},
+		AllowOriginFunc: originAllowed,
+		AllowedMethods:  []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowedHeaders:  []string{"Accept", "Authorization", "Content-Type"},
 	}))
 }
 
@@ -106,7 +106,7 @@ func (s *Server) setupRoutes() {
 		r.Post("/neural/switch-model", s.handleSwitchNeuralModel)
 		r.Get("/auth/key", s.handleGetAccessKey)
 		r.Get("/auth/verify", s.handleVerifyAccessKey)
-		r.Post("/auth/rotate", s.handleRotateAccessKey)
+		r.Post("/auth/key", s.handleSetAccessKey)
 	})
 
 	// Static assets (built frontend)
@@ -117,7 +117,7 @@ func (s *Server) setupRoutes() {
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
+		OriginPatterns: []string{"localhost:*", "127.0.0.1:*", "[::1]:*", "wails", "wails.localhost"},
 	})
 	if err != nil {
 		return

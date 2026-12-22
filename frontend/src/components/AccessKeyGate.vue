@@ -3,7 +3,7 @@
     <form class="key-gate-card" @submit.prevent="submit">
       <h2 id="key-gate-title">Access key required</h2>
       <p class="key-gate-hint">
-        Enter the key shown in the server's terminal output, or in Settings on a device that is already connected.
+        Enter the server's access key. If it was never changed, the key is <strong>VDFusion</strong>.
       </p>
       <input
         ref="input"
