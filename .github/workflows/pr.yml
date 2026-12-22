@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test & Verify
@@ -31,13 +34,18 @@ jobs:
           fi
 
       - name: Install Wails
-        run: command -v wails >/dev/null 2>&1 || go install github.com/wailsapp/wails/v2/cmd/wails@latest
+        run: command -v wails >/dev/null 2>&1 || go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
 
       - name: Build Frontend
         run: |
           cd frontend
-          npm install
+          npm ci
           npm run build
+
+      - name: Run Frontend Tests
+        run: |
+          cd frontend
+          npx vitest run
 
       - name: Run Go Tests
         run: go test -v ./...

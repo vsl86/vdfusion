@@ -44,6 +44,7 @@ services:
 
 1. Run `docker-compose up -d`.
 2. Access the UI at `http://your-server-ip:8080`.
+3. When asked for an access key, enter `VDFusion` (the default). **Change it** right away in *Settings → Access Key*; the desktop app uses the same key when connecting to a remote server. The key is stored as `server_key` next to the database, so it survives container updates.
 
 ## Key Usage Tips
 - **Scanning**: Add folders to scan, setup scan parameters (similarity level, duration difference, etc.), and start scanning. 

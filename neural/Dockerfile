@@ -62,4 +62,4 @@ EXPOSE 8765
 
 LABEL org.opencontainers.image.title="vdfusion-neural" \
     org.opencontainers.image.description="CLIP ViT-B/32 frame embedding backend for vdfusion" \
-    org.opencontainers.image.source="https://github.com/vsevolod/vdfusion"
+    org.opencontainers.image.source="https://github.com/vsl86/vdfusion"
