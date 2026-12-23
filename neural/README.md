@@ -1,6 +1,6 @@
 # vdfusion neural backend
 
-A containerised CLIP ViT-B/32 frame-embedding service that gives vdfusion
+A containerised DINOv2 frame-embedding service that gives vdfusion
 semantics-aware duplicate detection. Run it on any machine with spare GPU/CPU
 (e.g. a spare MacBook M4 Pro) and point vdfusion at its URL.
 
@@ -26,7 +26,7 @@ docker run -d \
   vdfusion-neural
 ```
 
-The container downloads the CLIP ViT-B/32 ONNX weights (~340 MB) into the
+The container downloads the DINOv2-Small ONNX weights into the
 `vdfusion-models` volume on first start. Subsequent starts are instant.
 
 ### 3. Configure vdfusion
@@ -61,7 +61,7 @@ MODEL_DIR=./models uvicorn server:app --host 0.0.0.0 --port 8765
 
 | Method | Path      | Description                                              |
 |--------|-----------|----------------------------------------------------------|
-| GET    | `/health` | Returns `{"status":"ok","model":"clip-vit-b32",...}`    |
+| GET    | `/health` | Returns `{"status":"ok","model":"dinov2-vits14",...}`    |
 | GET    | `/info`   | Model metadata (dim, providers, version)                |
 | POST   | `/embed`  | Accepts `multipart/form-data` images → returns embeddings |
 
@@ -102,7 +102,7 @@ Response:
 
 ## Accuracy note
 
-CLIP ViT-B/32 understands semantic content, not just pixel similarity. It will
+DINOv2 embeddings capture visual structure, not just pixel similarity, so they
 catch re-encoded copies, different crops, colour-graded versions, and
 resolution-scaled duplicates that pHash misses.
 

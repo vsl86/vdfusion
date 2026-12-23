@@ -3,9 +3,13 @@ package neural
 import "fmt"
 
 const (
-	ModelCLIPViTB32  = "clip-vit-b32"
 	ModelDINOv2Small = "dinov2-vits14"
-	DefaultModelID   = ModelCLIPViTB32
+	DefaultModelID   = ModelDINOv2Small
+
+	// LegacyModelID names the retired CLIP ViT-B/32 model. It is no longer offered or selectable,
+	// but libraries scanned by older versions hold its embeddings in the unprefixed namespace
+	// (plain file ids), so storage code still needs to recognise and clean it up.
+	LegacyModelID = "clip-vit-b32"
 )
 
 // ModelSpec describes a supported neural vision model.
@@ -31,22 +35,6 @@ type ModelSpec struct {
 }
 
 var supportedModels = map[string]ModelSpec{
-	ModelCLIPViTB32: {
-		ID:              ModelCLIPViTB32,
-		Name:            "CLIP ViT-B/32",
-		Description:     "Default 512-d OpenAI CLIP visual encoder. Compatible with all existing scanned libraries.",
-		EmbeddingDim:    512,
-		InputSize:       224,
-		Mean:            [3]float32{0.48145466, 0.4578275, 0.40821073},
-		Std:             [3]float32{0.26862954, 0.26130258, 0.27577711},
-		CoreMLPkgName:   "clip-vit-b32-visual_fp16_bs1.mlpackage",
-		CoreMLCompName:  "clip-vit-b32-visual_fp16_bs1.mlmodelc",
-		PreferredOutput: "image_embeds",
-		ZipURL:          "https://github.com/vsl86/vdfusion/releases/download/latest/clip-vit-b32-visual_fp16_bs1.zip",
-		ApproxSizeMB:    155,
-		// Calibrated on CLIP at a 96% threshold.
-		CrossQualitySlack: 0.02,
-	},
 	ModelDINOv2Small: {
 		ID:              ModelDINOv2Small,
 		Name:            "DINOv2-Small (vits14)",
@@ -66,7 +54,7 @@ var supportedModels = map[string]ModelSpec{
 	},
 }
 
-// GetModelSpec returns the ModelSpec for modelID (defaulting to clip-vit-b32 when empty).
+// GetModelSpec returns the ModelSpec for modelID (defaulting to DINOv2 when empty).
 func GetModelSpec(modelID string) (ModelSpec, error) {
 	if modelID == "" {
 		modelID = DefaultModelID
@@ -78,10 +66,20 @@ func GetModelSpec(modelID string) (ModelSpec, error) {
 	return spec, nil
 }
 
-// ListModelSpecs returns all supported model specs in deterministic order.
+// ListModelSpecs returns the models that can be selected, in deterministic order.
 func ListModelSpecs() []ModelSpec {
 	return []ModelSpec{
-		supportedModels[ModelCLIPViTB32],
 		supportedModels[ModelDINOv2Small],
 	}
+}
+
+// StoredModelIDs lists every model namespace that may hold embeddings in a database: the
+// selectable models plus the retired one. Cleanup code walks this so deleting a file never
+// leaves legacy rows behind.
+func StoredModelIDs() []string {
+	ids := []string{LegacyModelID}
+	for _, spec := range ListModelSpecs() {
+		ids = append(ids, spec.ID)
+	}
+	return ids
 }

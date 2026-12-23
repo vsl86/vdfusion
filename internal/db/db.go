@@ -400,8 +400,13 @@ func datasetIDForFile(fileID int64) string {
 	return strconv.FormatInt(fileID, 10)
 }
 
+// datasetIDForFileModel names the embedding rows of one file for one model. Only the retired
+// model keeps the old unprefixed form (a bare file id); every other model is "<model>:<id>".
 func datasetIDForFileModel(fileID int64, modelID string) string {
-	if modelID == "" || modelID == neural.DefaultModelID {
+	if modelID == "" {
+		modelID = neural.DefaultModelID
+	}
+	if modelID == neural.LegacyModelID {
 		return strconv.FormatInt(fileID, 10)
 	}
 	return modelID + ":" + strconv.FormatInt(fileID, 10)
@@ -591,8 +596,8 @@ func (d *Database) storeNeuralEmbeddingsByID(fileID int64, packed []byte) error 
 
 // deleteNeuralEmbeddingsByID removes all frame embeddings and centroid for a file across all models.
 func (d *Database) deleteNeuralEmbeddingsByID(fileID int64) error {
-	for _, spec := range neural.ListModelSpecs() {
-		datasetID := datasetIDForFileModel(fileID, spec.ID)
+	for _, modelID := range neural.StoredModelIDs() {
+		datasetID := datasetIDForFileModel(fileID, modelID)
 		if _, err := d.conn.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = ?", embeddingsShadowTable), datasetID); err != nil {
 			return err
 		}
@@ -669,8 +674,11 @@ func (d *Database) LoadNeuralEmbeddingsForFileIDs(ids []int64) (map[int64][][]fl
 func (d *Database) GetCentroids(modelID string) (map[int64][]float32, error) {
 	var query string
 	var args []any
-	if modelID == "" || modelID == neural.DefaultModelID {
-		// Default-model ids are bare numbers; digits all sort before ':'.
+	if modelID == "" {
+		modelID = neural.DefaultModelID
+	}
+	if modelID == neural.LegacyModelID {
+		// Legacy ids are bare numbers; digits all sort before ':'.
 		query = fmt.Sprintf("SELECT id, embedding FROM %s WHERE dataset_id = 'centroids' AND id >= '0' AND id < ':'", centroidShadowTable)
 	} else {
 		// ';' is ASCII ':' + 1, so this range covers exactly the "<model>:" prefix.
@@ -744,7 +752,7 @@ func (d *Database) loadNeuralEmbeddingsByFileCondition(cond string, args []any) 
 	modelID := d.GetNeuralModel()
 	var joinExpr string
 	var queryArgs []any
-	if modelID == "" || modelID == neural.DefaultModelID {
+	if modelID == neural.LegacyModelID {
 		joinExpr = "e.dataset_id = CAST(f.id AS TEXT)"
 		queryArgs = args
 	} else {
@@ -926,7 +934,8 @@ func (d *Database) GetInstanceID() string {
 }
 
 // GetNeuralModel returns the active neural model ID for this DB.
-// Existing databases without this key default to neural.DefaultModelID ("clip-vit-b32").
+// Databases without this key default to neural.DefaultModelID (DINOv2); embeddings from the retired
+// CLIP model, if any, are ignored and files are re-embedded on the next scan.
 func (d *Database) GetNeuralModel() string {
 	d.modelMu.RLock()
 	if d.activeModel != "" {
@@ -997,8 +1006,8 @@ func (d *Database) GetNeuralEmbeddingCountsByModel() (map[string]int, error) {
 	for _, spec := range neural.ListModelSpecs() {
 		var count int
 		var err error
-		if spec.ID == neural.DefaultModelID {
-			// Default model uses numeric dataset_id ("1", "2", ...); digits '0'..'9' all sort before ':'.
+		if spec.ID == neural.LegacyModelID {
+			// The retired model uses numeric dataset_id ("1", "2", ...); digits '0'..'9' all sort before ':'.
 			err = d.conn.QueryRow(fmt.Sprintf("SELECT COUNT(DISTINCT dataset_id) FROM %s WHERE dataset_id >= '0' AND dataset_id < ':'", embeddingsShadowTable)).Scan(&count)
 		} else {
 			prefix := spec.ID + ":"
@@ -1376,8 +1385,8 @@ func (d *Database) DeleteFiles(paths []string) (int64, error) {
 			if err != nil {
 				continue
 			}
-			for _, spec := range neural.ListModelSpecs() {
-				dsID := datasetIDForFileModel(fileID, spec.ID)
+			for _, modelID := range neural.StoredModelIDs() {
+				dsID := datasetIDForFileModel(fileID, modelID)
 				if _, err := tx.Exec(fmt.Sprintf("DELETE FROM %s WHERE dataset_id = ?", embeddingsShadowTable), dsID); err != nil {
 					return err
 				}

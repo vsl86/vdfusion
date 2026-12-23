@@ -93,7 +93,7 @@ func TestImportSubsetRoundTrip(t *testing.T) {
 	if len(rec.NeuralEmbeddings) != 6 || len(rec.NeuralEmbeddings[0]) != 16 || rec.NeuralEmbeddings[2][3] != dino["/b.mp4"][2][3] {
 		t.Errorf("DINOv2 frames not preserved")
 	}
-	d.UseModelInMemory(neural.ModelCLIPViTB32)
+	d.UseModelInMemory(neural.LegacyModelID)
 	if rec, _ := d.GetFileByPath("/b.mp4"); len(rec.NeuralEmbeddings) != 6 {
 		t.Errorf("CLIP frames missing")
 	}

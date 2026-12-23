@@ -236,16 +236,10 @@
         <div class="setting-row" style="margin-bottom: 16px;">
           <label style="font-weight: 500;">Vision Model</label>
           <select v-model="settings.neural_model" class="remote-url-input" style="margin-top: 6px; width: 100%; max-width: 440px;">
-            <option value="clip-vit-b32">CLIP ViT-B/32 (Default, 512-d)</option>
-            <option value="dinov2-vits14">DINOv2 (vits14, 384-d)</option>
+            <option v-for="m in modelOptions" :key="m.id" :value="m.id">{{ m.name }}</option>
           </select>
           <small style="display: block; margin-top: 6px; color: var(--text-secondary);">
-            <template v-if="(settings.neural_model || 'clip-vit-b32') === 'dinov2-vits14'">
-              DINOv2-Small separates true duplicates cleanly from unrelated scenes. Recommended similarity threshold: <strong>85%–92%</strong>.
-            </template>
-            <template v-else>
-              CLIP ViT-B/32 is the classic 512-d encoder. Recommended similarity threshold: <strong>95%–96%</strong>.
-            </template>
+            DINOv2-Small separates true duplicates cleanly from unrelated scenes. Recommended similarity threshold: <strong>85%–92%</strong>.
           </small>
 
         </div>
@@ -334,7 +328,7 @@
             <strong>Neural vision analysis enabled</strong>
             <p v-if="settings.local_neural_engine && !isRemote">Running in-process / on local Apple Silicon Neural Engine (ANE).</p>
             <p v-else-if="isRemote && isMacLanUrl">Accelerating remote scan via this Mac's Apple Neural Engine over LAN.</p>
-            <p v-else>Duplicate comparison will be offloaded to CLIP ViT-B/32 ONNX backend running on your host or LAN.</p>
+            <p v-else>Duplicate comparison will be offloaded to the DINOv2 ONNX backend running on your host or LAN.</p>
           </div>
         </div>
 
@@ -558,7 +552,7 @@ const settings = ref({
   cleanup_orphans: false,
   neural_backend_enabled: false,
   neural_backend_url: 'http://127.0.0.1:8765',
-  neural_model: 'clip-vit-b32',
+  neural_model: 'dinov2-vits14',
   neural_phash_gate: 60,
   neural_center_embeddings: false,
   local_neural_engine: false,
@@ -571,7 +565,7 @@ const dbStats = ref(null)
 const saveSuccess = ref(false)
 const dbActionLoading = ref(false)
 
-const localNeuralStatus = ref({ supported: false, model_downloaded: false, downloaded_models: {}, models: [], db_neural_model: 'clip-vit-b32', db_embedding_count: 0, server_running: false, local_ips: [] })
+const localNeuralStatus = ref({ supported: false, model_downloaded: false, downloaded_models: {}, models: [], db_neural_model: 'dinov2-vits14', db_embedding_count: 0, server_running: false, local_ips: [] })
 const downloadingModel = ref(false)
 const downloadProgress = ref({ percent: 0, status: '' })
 const copiedUrl = ref('')
@@ -579,16 +573,21 @@ const modelSwitching = ref(false)
 const clearEmbeddingsOnSwitch = ref(false)
 
 const fallbackModels = {
-  'clip-vit-b32': { id: 'clip-vit-b32', name: 'CLIP ViT-B/32', approx_size_mb: 155 },
   'dinov2-vits14': { id: 'dinov2-vits14', name: 'DINOv2-Small (vits14)', approx_size_mb: 45 },
 }
 
-const selectedModelId = computed(() => settings.value.neural_model || 'clip-vit-b32')
+const selectedModelId = computed(() => settings.value.neural_model || 'dinov2-vits14')
+
+// Models the backend offers; falls back to the built-in list before the status has loaded.
+const modelOptions = computed(() => {
+  const list = localNeuralStatus.value.models || []
+  return list.length ? list : Object.values(fallbackModels)
+})
 
 const selectedModelSpec = computed(() => {
   const list = localNeuralStatus.value.models || []
   const found = list.find(m => m.id === selectedModelId.value)
-  return found || fallbackModels[selectedModelId.value] || fallbackModels['clip-vit-b32']
+  return found || fallbackModels[selectedModelId.value] || fallbackModels['dinov2-vits14']
 })
 
 const selectedModelDownloaded = computed(() => {
@@ -713,7 +712,7 @@ const testNeuralBackendConnection = async () => {
   try {
     const res = await TestNeuralBackend(settings.value.neural_backend_url)
     if (res && res.status === 'ok') {
-      const modelName = res.model || 'CLIP ViT-B/32'
+      const modelName = res.model || 'DINOv2-Small'
       const providers = res.providers ? ` (${res.providers.join(', ')})` : ''
       neuralTestResult.value = { success: true, message: `Connected! Running ${modelName}${providers}` }
     } else {
@@ -953,7 +952,7 @@ const refresh = async () => {
     if (s) {
       if (s.neural_phash_gate === undefined) s.neural_phash_gate = 60
       if (s.neural_center_embeddings === undefined) s.neural_center_embeddings = false
-      if (!s.neural_model) s.neural_model = 'clip-vit-b32'
+      if (!s.neural_model || s.neural_model === 'clip-vit-b32') s.neural_model = 'dinov2-vits14'
       if (isRemote.value) {
         s.local_neural_engine = false
       }

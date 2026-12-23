@@ -1,5 +1,5 @@
 // Package neural provides an HTTP client for the vdfusion neural backend.
-// The backend exposes CLIP ViT-B/32 ONNX embeddings over a simple REST API.
+// The backend exposes image embeddings over a simple REST API.
 package neural
 
 import (
@@ -63,7 +63,7 @@ func (c *Client) Info(ctx context.Context) (map[string]any, error) {
 	return out, nil
 }
 
-// SwitchModel asks the neural backend to switch to modelID (e.g. "clip-vit-b32" or "dinov2-vits14").
+// SwitchModel asks the neural backend to switch to modelID (e.g. "dinov2-vits14").
 func (c *Client) SwitchModel(ctx context.Context, modelID string) (map[string]any, error) {
 	payload, _ := json.Marshal(map[string]string{"model_id": modelID})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/switch-model", bytes.NewReader(payload))
@@ -93,7 +93,7 @@ type embedResponse struct {
 }
 
 // Embed sends a batch of JPEG images to the backend and returns one float32
-// embedding vector per image (L2-normalised, 512-dimensional for CLIP ViT-B/32).
+// embedding vector per image (L2-normalised; 384-dimensional for DINOv2-Small).
 //
 // images must be raw JPEG/PNG bytes. The order of returned embeddings matches
 // the order of the input slice. Returns an error if any image fails or the

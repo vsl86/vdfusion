@@ -3,7 +3,7 @@
 Download visual ONNX model(s) and optionally convert to CoreML (MLProgram format).
 
 Usage (inside container or local venv):
-    python download_model.py [--model clip-vit-b32|dinov2-vits14|all] [--output-dir /models] [--batch-size 32]
+    python download_model.py [--model dinov2-vits14|all] [--output-dir /models] [--batch-size 32]
     python download_model.py [--model dinov2-vits14] [--output-dir /models] [--batch-sizes 1,2,4,8,16,32]
 """
 

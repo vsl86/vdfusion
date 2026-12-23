@@ -94,7 +94,7 @@ func importSubset(jsonlPath, blacklistPath, outPath string, w io.Writer) error {
 		for _, m := range []struct {
 			id    string
 			blobs []string
-		}{{neural.ModelCLIPViTB32, sf.CLIP}, {neural.ModelDINOv2Small, sf.DINO}} {
+		}{{neural.LegacyModelID, sf.CLIP}, {neural.ModelDINOv2Small, sf.DINO}} {
 			frames, err := decodeFrames(m.blobs)
 			if err != nil {
 				return fmt.Errorf("%s: %w", sf.Path, err)
