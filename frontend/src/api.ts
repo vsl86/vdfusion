@@ -111,6 +111,8 @@ type GateListener = (visible: boolean) => void;
 let gateListener: GateListener | null = null;
 let gateWaiters: Array<(key: string) => void> = [];
 let gateVisible = false;
+// Set once the WebSocket logic exists: reconnect right away when a key has just been accepted.
+let wsReconnectNow: (() => void) | null = null;
 
 function requestAccessKey(): Promise<string> {
     return new Promise(resolve => {
@@ -150,6 +152,7 @@ export function submitAccessKey(key: string) {
     const waiters = gateWaiters;
     gateWaiters = [];
     waiters.forEach(resolve => resolve(trimmed));
+    wsReconnectNow?.();
 }
 
 // Initialization is lazy via ensureSessionSynced()
@@ -249,6 +252,12 @@ if (!isWails) {
     const connectWS = () => {
         const wsUrl = getWsUrl(connConfig);
         if (!wsUrl || wsUrl === '/ws') return;
+        if (gateVisible) {
+            // The key prompt is open: a handshake without a key can only be refused.
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(connectWS, 3000);
+            return;
+        }
         try {
             if (ws) {
                 try {
@@ -288,7 +297,8 @@ if (!isWails) {
             ws.onclose = () => {
                 console.log("WS closed, retrying...");
                 if (reconnectTimer) clearTimeout(reconnectTimer);
-                reconnectTimer = setTimeout(connectWS, 2000);
+                // Without a key the server will keep refusing, so do not hammer it.
+                reconnectTimer = setTimeout(connectWS, currentAccessKey() ? 2000 : 15000);
             };
             ws.onerror = (e) => {
                 console.error("WS error", e);
@@ -296,6 +306,10 @@ if (!isWails) {
         } catch (e) {
             console.error("Failed to connect WS", e);
         }
+    };
+    wsReconnectNow = () => {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        connectWS();
     };
     connectWS();
 

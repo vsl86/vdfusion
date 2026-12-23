@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -124,16 +125,6 @@ func TestKeyPersistsAcrossLoads(t *testing.T) {
 	}
 }
 
-func TestRepeatedFailuresBlockClient(t *testing.T) {
-	h, ak := newAuthTestServer(t)
-	for i := 0; i < maxAuthFailures; i++ {
-		send(h, "GET", "/api/settings", "nope")
-	}
-	if c := send(h, "GET", "/api/settings", ak.Key()); c != 429 {
-		t.Errorf("blocked client with correct key: want 429, got %d", c)
-	}
-}
-
 func TestOriginAllowed(t *testing.T) {
 	r := httptest.NewRequest("GET", "http://nas.local:8080/api/settings", nil)
 	r.Host = "nas.local:8080"
@@ -158,5 +149,45 @@ func TestRedactKey(t *testing.T) {
 	got := redactKey("/api/files/stream?path=%2Fa.mp4&key=VDFusion&x=1")
 	if strings.Contains(got, "VDFusion") || !strings.Contains(got, "key=REDACTED&x=1") {
 		t.Errorf("key not redacted: %s", got)
+	}
+}
+
+// A page that has not got its key yet fires a burst of requests (and a WebSocket that keeps
+// reconnecting). Those are not guesses and must never lock the real user out.
+func TestRequestsWithoutAKeyNeverTriggerTheLockout(t *testing.T) {
+	h, ak := newAuthTestServer(t)
+	for i := 0; i < maxAuthFailures*5; i++ {
+		if c := send(h, "GET", "/api/settings", ""); c != 401 {
+			t.Fatalf("request %d without a key: want 401, got %d", i, c)
+		}
+	}
+	if c := send(h, "GET", "/api/settings", ak.Key()); c != 200 {
+		t.Errorf("after a burst of key-less requests the real key must still work, got %d", c)
+	}
+}
+
+// A stale key held by another tab or device (after the key was changed) is retried forever by
+// its reconnect loop. Repeating the same wrong key is not a brute-force attempt.
+func TestRepeatingTheSameWrongKeyDoesNotLockOut(t *testing.T) {
+	h, ak := newAuthTestServer(t)
+	for i := 0; i < maxAuthFailures*5; i++ {
+		send(h, "GET", "/api/settings", "stale-old-key")
+	}
+	if c := send(h, "GET", "/api/settings", ak.Key()); c != 200 {
+		t.Errorf("one stale key repeated must not block the right key, got %d", c)
+	}
+}
+
+func TestManyDifferentWrongKeysLockOutEvenAKeylessRequestStillGets401(t *testing.T) {
+	h, ak := newAuthTestServer(t)
+	for i := 0; i < maxAuthFailures; i++ {
+		send(h, "GET", "/api/settings", fmt.Sprintf("guess-%d", i))
+	}
+	if c := send(h, "GET", "/api/settings", ak.Key()); c != 429 {
+		t.Errorf("after %d distinct wrong keys even the right key must wait, got %d", maxAuthFailures, c)
+	}
+	// The page must still be able to show its key prompt, which only appears on a 401.
+	if c := send(h, "GET", "/api/settings", ""); c != 401 {
+		t.Errorf("a key-less request while locked out must still get 401 so the prompt can appear, got %d", c)
 	}
 }
