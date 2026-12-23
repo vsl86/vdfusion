@@ -95,8 +95,9 @@ func TestComparisonEngine(t *testing.T) {
 		{
 			// Transitive chain: 1-2 match (dist 4 = 93.75% >= 90%), 2-3 match (dist 4 = 93.75% >= 90%).
 			// But 1-3 is dist 8 (87.5% < 90%).
-			// Reference file 1 should only keep file 2, dropping file 3.
-			name: "Transitive chain drops low similarity files from group",
+			// Both accepted pairs must stay visible: file 2 matches both, so it anchors one group
+			// holding all three. Dropping file 3 would hide the 2-3 match.
+			name: "Transitive chain keeps every matched pair visible",
 			records: []db.FileRecord{
 				{Path: "/f1.mp4", Size: 200, Duration: 10, Width: 1920, Height: 1080, PHashV2s: []uint64{0x0000000000000000}},
 				{Path: "/f2.mp4", Size: 190, Duration: 10, Width: 1920, Height: 1080, PHashV2s: []uint64{0x000000000000000F}},
@@ -105,7 +106,7 @@ func TestComparisonEngine(t *testing.T) {
 			ignored:     nil,
 			settings:    config.Settings{Percent: 90, PercentDurationDifference: 20, Thumbnails: 4, Concurrency: 2},
 			wantGroups:  1,
-			wantEachLen: []int{2},
+			wantEachLen: []int{3},
 		},
 	}
 
