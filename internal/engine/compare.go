@@ -86,6 +86,11 @@ func (e *ComparisonEngine) SetDatabase(d *db.Database) {
 	e.db = d
 }
 
+// PHashScore returns the comparison's perceptual-hash similarity of two hash sequences in [0,1].
+func PHashScore(a, b []uint64) float64 {
+	return (&ComparisonEngine{}).phashSimilarity(&db.FileRecord{PHashV2s: a}, &db.FileRecord{PHashV2s: b})
+}
+
 // PairScore returns the trim-tolerant similarity of two embedding timelines on the same
 // [0,1] scale the comparison itself uses. ok is false when the timelines cannot be compared.
 func PairScore(a, b [][]float32) (score float64, ok bool) {

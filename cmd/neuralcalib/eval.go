@@ -196,6 +196,32 @@ func compareModels(pre *db.Database, pairs []pairRec, labels []pairLabel, models
 	scores := make([]map[int]float64, len(models))
 	missing := make([]int, len(models))
 	for mi, m := range models {
+		if m == "phash" { // the perceptual-hash score the comparison already uses as a gate
+			scores[mi] = map[int]float64{}
+			hashes := map[string][]uint64{}
+			hashesOf := func(path string) []uint64 {
+				if h, ok := hashes[path]; ok {
+					return h
+				}
+				var h []uint64
+				if rec, err := pre.GetFileByPath(path); err == nil && rec != nil {
+					h = rec.PHashV2s
+				}
+				hashes[path] = h
+				return h
+			}
+			for i, p := range pairs {
+				if labels[i] == unlabeled {
+					continue
+				}
+				if sc := engine.PHashScore(hashesOf(p.A), hashesOf(p.B)); sc > 0 {
+					scores[mi][i] = sc
+				} else {
+					missing[mi]++
+				}
+			}
+			continue
+		}
 		pre.UseModelInMemory(m)
 		cache := map[string][][]float32{}
 		embOf := func(path string) [][]float32 {
@@ -430,14 +456,15 @@ func describeBlacklist(dbPath string, models []string, w io.Writer) error {
 		return err
 	}
 	fmt.Fprintf(w, "known false matches (blacklisted pairs): %d\n\n", len(pairs))
-	marks := []float64{0.80, 0.84, 0.90, 0.95}
-	fmt.Fprintf(w, "%-16s %7s %6s %6s %6s %6s %6s", "model", "scored", "min", "p25", "median", "p75", "max")
-	for _, m := range marks {
-		fmt.Fprintf(w, " %6s", fmt.Sprintf(">=%.2f", m))
-	}
-	fmt.Fprintln(w)
+	fmt.Fprintf(w, "%-16s %7s %6s %6s %6s %6s %6s  share of false matches at or above:\n", "model", "scored", "min", "p25", "median", "p75", "max")
 	for _, m := range models {
-		d.UseModelInMemory(m)
+		marks := []float64{0.80, 0.84, 0.90, 0.95}
+		if m == "phash" {
+			marks = []float64{0.56, 0.60, 0.62, 0.65, 0.70}
+		}
+		if m != "phash" {
+			d.UseModelInMemory(m)
+		}
 		cache := map[string][][]float32{}
 		embOf := func(path string) [][]float32 {
 			if e, ok := cache[path]; ok {
@@ -452,6 +479,16 @@ func describeBlacklist(dbPath string, models []string, w io.Writer) error {
 		}
 		var scores []float64
 		for _, p := range pairs {
+			if m == "phash" {
+				a, _ := d.GetFileByPath(p.A)
+				b, _ := d.GetFileByPath(p.B)
+				if a != nil && b != nil {
+					if sc := engine.PHashScore(a.PHashV2s, b.PHashV2s); sc > 0 {
+						scores = append(scores, sc)
+					}
+				}
+				continue
+			}
 			if sc, ok := engine.PairScore(embOf(p.A), embOf(p.B)); ok {
 				scores = append(scores, sc)
 			}
@@ -466,7 +503,7 @@ func describeBlacklist(dbPath string, models []string, w io.Writer) error {
 					n++
 				}
 			}
-			fmt.Fprintf(w, " %5.1f%%", 100*float64(n)/float64(max(len(scores), 1)))
+			fmt.Fprintf(w, "  >=%.2f: %5.1f%%", mk, 100*float64(n)/float64(max(len(scores), 1)))
 		}
 		fmt.Fprintln(w)
 	}
