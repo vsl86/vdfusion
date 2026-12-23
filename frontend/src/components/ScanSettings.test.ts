@@ -15,6 +15,9 @@ vi.mock('../api', () => ({
   setConnectionConfig: vi.fn(),
   CheckForUpdates: vi.fn(),
   TestNeuralBackend: vi.fn(),
+  GetServerAccessKey: vi.fn(),
+  SetServerAccessKey: vi.fn(),
+  GetLocalNeuralStatus: vi.fn(() => Promise.resolve({ supported: false, models: [], downloaded_models: {} })),
 }));
 
 const mockSettings = {
@@ -199,5 +202,59 @@ describe('ScanSettings.vue', () => {
     expect(api.SaveSettings).toHaveBeenCalledWith(expect.objectContaining({
       neural_phash_gate: 25
     }));
+  });
+
+  describe('Access Key card', () => {
+    const mountRemote = async () => {
+      vi.mocked(api.getConnectionConfig).mockReturnValue({ mode: 'remote', url: 'http://nas:8080' });
+      const wrapper = mount(ScanSettings, {
+        global: { provide: { showModal: vi.fn() }, stubs: { DirPicker: true, NumberInput: true } },
+        props: { compact: false },
+      });
+      for (let i = 0; i < 4; i++) {
+        await new Promise((r) => setTimeout(r, 5));
+        await wrapper.vm.$nextTick();
+      }
+      return wrapper;
+    };
+    const card = (wrapper: any) => wrapper.findAll('.card').find((c: any) => c.find('.card-header').text() === 'Access Key');
+
+    it('loads the key, warns about the default, and shows/hides it', async () => {
+      vi.mocked(api.GetServerAccessKey).mockResolvedValue({ key: 'VDFusion', is_default: true });
+      const wrapper = await mountRemote();
+      const c = card(wrapper);
+      expect(c).toBeTruthy();
+      const input = c.find('input');
+      expect((input.element as HTMLInputElement).value).toBe('VDFusion');
+      expect(input.attributes('type')).toBe('password');
+      expect(c.text()).toContain('default key');
+
+      const toggle = c.findAll('button').find((b: any) => b.text() === 'Show');
+      await toggle.trigger('click');
+      expect(c.find('input').attributes('type')).toBe('text');
+      expect(c.findAll('button').some((b: any) => b.text() === 'Hide')).toBe(true);
+      await c.findAll('button').find((b: any) => b.text() === 'Hide').trigger('click');
+      expect(c.find('input').attributes('type')).toBe('password');
+    });
+
+    it('changes the key and drops the default-key warning', async () => {
+      vi.mocked(api.GetServerAccessKey).mockResolvedValue({ key: 'VDFusion', is_default: true });
+      vi.mocked(api.SetServerAccessKey).mockResolvedValue({ key: 'my-secret-key', is_default: false });
+      const wrapper = await mountRemote();
+      const c = card(wrapper);
+      await c.find('input').setValue('my-secret-key');
+      await c.findAll('button').find((b: any) => b.text() === 'Save').trigger('click');
+      for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 5));
+      await wrapper.vm.$nextTick();
+      expect(api.SetServerAccessKey).toHaveBeenCalledWith('my-secret-key');
+      expect(card(wrapper).text()).not.toContain('default key');
+      expect(card(wrapper).text()).toContain('Access key updated');
+    });
+
+    it('shows the server error instead of an empty field when the key cannot be loaded', async () => {
+      vi.mocked(api.GetServerAccessKey).mockRejectedValue(new Error('too many failed attempts, try again later'));
+      const wrapper = await mountRemote();
+      expect(card(wrapper).text()).toContain('too many failed attempts');
+    });
   });
 });
