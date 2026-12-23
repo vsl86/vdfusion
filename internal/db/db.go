@@ -812,6 +812,25 @@ func (d *Database) HasNeuralEmbeddingsByID(fileID int64) (bool, error) {
 	return true, nil
 }
 
+// HasValidNeuralEmbeddingsByID reports whether the file has embeddings for the active model whose
+// size matches dim (floats per vector). A file whose vectors have another size (for example CLIP
+// vectors stored under the DINOv2 name) can never be compared with the rest of the library, so
+// callers treat it as missing and re-embed it. dim <= 0 only checks that embeddings exist.
+func (d *Database) HasValidNeuralEmbeddingsByID(fileID int64, dim int) (bool, error) {
+	var size int
+	err := d.conn.QueryRow(
+		fmt.Sprintf("SELECT length(embedding) FROM %s WHERE dataset_id = ? LIMIT 1", embeddingsShadowTable),
+		d.datasetID(fileID),
+	).Scan(&size)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	return dim <= 0 || size == dim*4, nil
+}
+
 func (d *Database) GetMeta(key string) (string, error) {
 	var val string
 	err := d.conn.QueryRow("SELECT value FROM meta WHERE key = ?", key).Scan(&val)

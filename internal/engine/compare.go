@@ -328,9 +328,11 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 	}
 	totalNeuralComp := 0
 	totalNeuralGateSkip := 0
+	totalDimMismatch := 0
 	for _, s := range cstats {
 		totalNeuralComp += s.neuralComp
 		totalNeuralGateSkip += s.neuralGateSkip
+		totalDimMismatch += s.dimMismatch
 	}
 	activeModel := cfg.NeuralModel
 	if activeModel == "" && e.db != nil {
@@ -339,7 +341,7 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 	if activeModel == "" {
 		activeModel = neural.DefaultModelID
 	}
-	statsMsg := fmt.Sprintf("Comparison Stats: Performed=%d, Neural=%d (Model=%s), NeuralGateSkip=%d, SkipDuration=%d, SkipHash=%d, MaxSimFound=%.1f%%", totalComp, totalNeuralComp, activeModel, totalNeuralGateSkip, totalSkipD, totalSkipH, maxSim*100.0)
+	statsMsg := fmt.Sprintf("Comparison Stats: Performed=%d, Neural=%d (Model=%s), NeuralGateSkip=%d, DimMismatch=%d, SkipDuration=%d, SkipHash=%d, MaxSimFound=%.1f%%", totalComp, totalNeuralComp, activeModel, totalNeuralGateSkip, totalDimMismatch, totalSkipD, totalSkipH, maxSim*100.0)
 	log.Printf("%s", statsMsg)
 	if reporter != nil {
 		reporter.BroadcastLog("info", statsMsg)
@@ -454,6 +456,7 @@ type counters struct {
 	skipH          int
 	neuralComp     int
 	neuralGateSkip int
+	dimMismatch    int
 	maxSim         float64
 	_              [64]byte // keep per-worker counters on separate cache lines
 }
@@ -576,6 +579,9 @@ func (e *ComparisonEngine) isDuplicateWithStats(a, b *db.FileRecord, cfg config.
 	aEmbs := e.getOrLoadEmbeddings(a)
 	bEmbs := e.getOrLoadEmbeddings(b)
 
+	if len(aEmbs) > 0 && len(bEmbs) > 0 && len(aEmbs[0]) != len(bEmbs[0]) && local != nil {
+		local.dimMismatch++ // cannot be compared neurally: decided by pHash alone
+	}
 	if len(aEmbs) > 0 && len(bEmbs) > 0 {
 		match, ok := e.neuralSimilarity(aEmbs, bEmbs, peakCosine(required))
 		if ok {
