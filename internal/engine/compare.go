@@ -6,9 +6,7 @@ import (
 	"log"
 	"math"
 	"math/bits"
-	"slices"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,19 +31,17 @@ type ComparisonEngine struct {
 	// slackValue is the cross-quality slack for the model in use, resolved at the start of Compare.
 	slackValue    float64
 	slackOverride *float64 // tools/tests: replaces the model's slack
-	clusterCap    int      // tools/tests: replaces defaultClusterCap (<= 0 keeps the default)
+	maxGroupSize  int      // tools/tests: replaces defaultMaxGroupSize (<= 0 keeps the default)
 }
 
-const defaultClusterCap = 500
-
 // SetTuning lets tools and tests override the cross-quality slack (negative keeps the
-// default) and the largest connected cluster that is grouped (<= 0 keeps the default).
-func (e *ComparisonEngine) SetTuning(slack float64, clusterCap int) {
+// default) and the largest number of files in one displayed group (<= 0 keeps the default).
+func (e *ComparisonEngine) SetTuning(slack float64, maxGroupSize int) {
 	e.slackOverride = nil
 	if slack >= 0 {
 		e.slackOverride = &slack
 	}
-	e.clusterCap = clusterCap
+	e.maxGroupSize = maxGroupSize
 }
 
 // SetEdgeHook reports every pair the comparison accepts, with its score. Calls are serialised.
@@ -248,7 +244,7 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 		}
 	}
 
-	adj := make(map[int][]int)
+	var accepted []matchEdge
 	edges := make(chan matchEdge, 65536)
 	var aggWG sync.WaitGroup
 	aggWG.Add(1)
@@ -264,8 +260,7 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 				if e.edgeHook != nil {
 					e.edgeHook(&records[i], &records[j], p.score)
 				}
-				adj[i] = append(adj[i], j)
-				adj[j] = append(adj[j], i)
+				accepted = append(accepted, p)
 				union(i, j)
 			case <-ctx.Done():
 				return
@@ -416,102 +411,24 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 		reporter.BroadcastLog("info", statsMsg)
 	}
 
-	clusters := make(map[int][]int)
+	// Connected clusters are reported for diagnosis only; what the user sees comes from groupEdges.
+	clusterSize := make(map[int]int)
+	largestCluster := 0
 	for i := range records {
 		root := find(i)
-		clusters[root] = append(clusters[root], i)
+		clusterSize[root]++
+		largestCluster = max(largestCluster, clusterSize[root])
 	}
 
-	var results []DuplicateGroup
-	largestCluster := 0
-	defer func() {
-		if reporter != nil {
-			reporter.BroadcastLog("info", fmt.Sprintf("Comparison: largest connected cluster = %d files", largestCluster))
-		}
-	}()
-	for _, cluster := range clusters {
-		if len(cluster) < 2 {
-			continue
-		}
-
-		largestCluster = max(largestCluster, len(cluster))
-		clusterLimit := e.clusterCap
-		if clusterLimit <= 0 {
-			clusterLimit = defaultClusterCap
-		}
-		if len(cluster) > clusterLimit {
-			log.Printf("ComparisonEngine: Cap reached for cluster of size %d.", len(cluster))
-			cluster = cluster[:clusterLimit]
-		}
-
-		hasIgnored := false
-		for idx1 := 0; idx1 < len(cluster); idx1++ {
-			for idx2 := idx1 + 1; idx2 < len(cluster); idx2++ {
-				i, j := cluster[idx1], cluster[idx2]
-				hI, hJ := records[i].GetIdentifierHash(), records[j].GetIdentifierHash()
-				if ignoredPairs[hI] != nil && ignoredPairs[hI][hJ] {
-					hasIgnored = true
-					break
-				}
-			}
-			if hasIgnored {
-				break
-			}
-		}
-
-		if !hasIgnored {
-			g := e.buildGroup(cluster, records, cfg)
-			if len(g.Files) >= 2 {
-				results = append(results, g)
-			}
-		} else {
-			covered := make(map[int]bool)
-			for _, start := range cluster {
-				if covered[start] {
-					continue
-				}
-				group := []int{start}
-				for _, other := range cluster {
-					if start == other {
-						continue
-					}
-					if !slices.Contains(adj[start], other) {
-						continue
-					}
-
-					conflict := false
-					hOther := records[other].GetIdentifierHash()
-					for _, inG := range group {
-						if ignoredPairs[hOther] != nil && ignoredPairs[hOther][records[inG].GetIdentifierHash()] {
-							conflict = true
-							break
-						}
-					}
-					if !conflict {
-						group = append(group, other)
-						covered[other] = true
-					}
-				}
-				if len(group) > 1 {
-					covered[start] = true
-					g := e.buildGroup(group, records, cfg)
-					if len(g.Files) >= 2 {
-						results = append(results, g)
-					}
-				}
-			}
-		}
+	limit := e.maxGroupSize
+	if limit <= 0 {
+		limit = defaultMaxGroupSize
 	}
-
-	seenGroups := make(map[string]bool)
-	var finalResults []DuplicateGroup
-	for _, g := range results {
-		if !seenGroups[g.ID] {
-			seenGroups[g.ID] = true
-			finalResults = append(finalResults, g)
-		}
+	groups := groupEdges(records, accepted, ignoredPairs, limit)
+	if reporter != nil {
+		reporter.BroadcastLog("info", fmt.Sprintf("Comparison: %d accepted pairs shown as %d groups (largest connected cluster = %d files)", len(accepted), len(groups), largestCluster))
 	}
-	return finalResults
+	return groups
 }
 
 type matchEdge struct {
@@ -554,47 +471,6 @@ func (e *ComparisonEngine) comparePair(r, comp *db.FileRecord, i, j int, maxTol 
 	}
 	local.skipH++
 	return false
-}
-
-func (e *ComparisonEngine) buildGroup(cluster []int, records []db.FileRecord, cfg config.Settings) DuplicateGroup {
-	sort.Ints(cluster)
-	var fileInfos []FileInfo
-	bestIdx := 0
-	for i, idx := range cluster {
-		r := &records[idx]
-		fileInfos = append(fileInfos, FileInfo{
-			Path: r.Path, Size: r.Size, Duration: r.Duration, Width: r.Width, Height: r.Height,
-			IdentifierHash: r.GetIdentifierHash(), Codec: r.Codec, Bitrate: r.Bitrate, FPS: r.FPS, Similarity: 100.0,
-		})
-		if fileInfos[i].Size > fileInfos[bestIdx].Size {
-			bestIdx = i
-		}
-	}
-	refRecord := &records[cluster[bestIdx]]
-	validFiles := []FileInfo{fileInfos[bestIdx]}
-	for i := range fileInfos {
-		if i == bestIdx {
-			continue
-		}
-		isDup, score := e.isDuplicate(refRecord, &records[cluster[i]], cfg)
-		if isDup {
-			fi := fileInfos[i]
-			fi.Similarity = score * 100.0
-			validFiles = append(validFiles, fi)
-		}
-	}
-
-	if len(validFiles) < 2 {
-		return DuplicateGroup{}
-	}
-
-	var gID strings.Builder
-	for _, fi := range validFiles {
-		gID.WriteString(fi.Path)
-		gID.WriteString("|")
-	}
-
-	return DuplicateGroup{ID: gID.String(), Files: validFiles}
 }
 
 func (e *ComparisonEngine) getDurationTolerance(duration float64, cfg config.Settings) float64 {

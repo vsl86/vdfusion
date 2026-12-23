@@ -53,7 +53,7 @@ func main() {
 		durMin    = flag.Float64("dur-min", 0, "minimum duration tolerance in seconds (with -filter-duration)")
 		durMax    = flag.Float64("dur-max", 0, "maximum duration tolerance in seconds (with -filter-duration)")
 		slack     = flag.Float64("slack", -1, "peak-frame cross-quality slack below the threshold (negative = default)")
-		capN      = flag.Int("cap", 0, "largest cluster to group (0 = engine default of 500)")
+		capN      = flag.Int("cap", 0, "largest number of files in one group (0 = engine default of 100)")
 		exportOut = flag.String("export-pairs", "", "write the pairs the comparison accepts (JSON) before a review session")
 		evalPairs = flag.String("eval", "", "score a pair export against the user's review: needs -pre and -post")
 		evalKnown = flag.Bool("eval-known", false, "evaluate on one database: blacklisted pairs are the negatives, -positives are the confirmed duplicates")
