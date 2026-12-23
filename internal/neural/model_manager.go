@@ -11,12 +11,6 @@ import (
 	"sync"
 )
 
-const (
-	ModelFileName     = "clip-vit-b32-visual_fp16_bs1.mlpackage"
-	ModelCompiledName = "clip-vit-b32-visual_fp16_bs1.mlmodelc"
-	ModelZipURL       = "https://github.com/vsl86/vdfusion/releases/download/v1.2.0/clip-vit-b32-visual_fp16_bs1.zip"
-)
-
 var (
 	downloadMu         sync.Mutex
 	isDownloading      bool

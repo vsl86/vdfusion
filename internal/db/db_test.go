@@ -130,7 +130,7 @@ func TestStoreAndLoadNeuralEmbeddings(t *testing.T) {
 	var frameCount int
 	err = d.conn.QueryRow(
 		"SELECT COUNT(*) FROM "+embeddingsShadowTable+" WHERE dataset_id = ?",
-		datasetIDForFile(rec.ID),
+		d.datasetID(rec.ID),
 	).Scan(&frameCount)
 	if err != nil {
 		t.Fatalf("count shadow rows: %v", err)
@@ -407,7 +407,10 @@ func TestSideBySideMultiModelEmbeddings(t *testing.T) {
 	dinoVec := make([]float32, 384)
 	dinoVec[0] = 0.7
 
-	// Store CLIP embedding under default model
+	// Store an embedding under the retired model's legacy (unprefixed) namespace
+	if err := d.SetNeuralModel(neural.LegacyModelID); err != nil {
+		t.Fatal(err)
+	}
 	if err := d.UpsertFileWithNeural("/dual.mp4", 100, 1, 10, 1920, 1080, []uint64{0xABCD}, "h264", 0, 0, nil, neural.PackEmbeddings([][]float32{clipVec})); err != nil {
 		t.Fatal(err)
 	}
@@ -424,8 +427,9 @@ func TestSideBySideMultiModelEmbeddings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if counts[neural.ModelCLIPViTB32] != 1 || counts[neural.ModelDINOv2Small] != 1 {
-		t.Fatalf("expected 1 embedding per model, got %+v", counts)
+	// Only selectable models are reported; the retired model's data stays stored but unlisted.
+	if _, listed := counts[neural.LegacyModelID]; listed || counts[neural.ModelDINOv2Small] != 1 {
+		t.Fatalf("expected only the DINOv2 count (1), got %+v", counts)
 	}
 
 	// Reading under DINOv2 returns 384-d
@@ -435,7 +439,7 @@ func TestSideBySideMultiModelEmbeddings(t *testing.T) {
 	}
 
 	// Switching back to CLIP returns 512-d without re-scanning
-	if err := d.SetNeuralModel(neural.ModelCLIPViTB32); err != nil {
+	if err := d.SetNeuralModel(neural.LegacyModelID); err != nil {
 		t.Fatal(err)
 	}
 	gotClip, err := d.GetNeuralEmbeddingsByPath("/dual.mp4")
@@ -599,7 +603,7 @@ func storeBothModels(t *testing.T, d *Database, path string) int64 {
 		v[0] = 1
 		return [][]float32{v, v}
 	}
-	if err := d.SetNeuralModel(neural.ModelCLIPViTB32); err != nil {
+	if err := d.SetNeuralModel(neural.LegacyModelID); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.UpdateNeuralEmbeddings(path, neural.PackEmbeddings(unit(512))); err != nil {
@@ -625,15 +629,15 @@ func TestGetCentroidsIsolatesModels(t *testing.T) {
 	if v := dino[id]; len(dino) != 1 || len(v) != 384 {
 		t.Fatalf("dinov2 centroids: want 1 entry of dim 384 for file %d, got %d entries (dim %d)", id, len(dino), len(v))
 	}
-	clip, err := d.GetCentroids(neural.ModelCLIPViTB32)
+	clip, err := d.GetCentroids(neural.LegacyModelID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if v := clip[id]; len(clip) != 1 || len(v) != 512 {
 		t.Fatalf("clip centroids: want 1 entry of dim 512 for file %d, got %d entries (dim %d)", id, len(clip), len(v))
 	}
-	if empty, _ := d.GetCentroids(""); len(empty) != 1 || len(empty[id]) != 512 {
-		t.Errorf("empty model id must mean the default (CLIP) model")
+	if empty, _ := d.GetCentroids(""); len(empty) != 1 || len(empty[id]) != 384 {
+		t.Errorf("empty model id must mean the default (DINOv2) model")
 	}
 }
 
@@ -645,7 +649,7 @@ func TestDeleteFilesAndResetRemoveCentroids(t *testing.T) {
 	if n, err := d.DeleteFiles([]string{"/v/a.mp4"}); err != nil || n != 1 {
 		t.Fatalf("DeleteFiles: n=%d err=%v", n, err)
 	}
-	for _, m := range []string{neural.ModelCLIPViTB32, neural.ModelDINOv2Small} {
+	for _, m := range []string{neural.LegacyModelID, neural.ModelDINOv2Small} {
 		if c, _ := d.GetCentroids(m); len(c) != 1 {
 			t.Errorf("%s: want 1 centroid left after deleting one file, got %d", m, len(c))
 		}
@@ -653,7 +657,7 @@ func TestDeleteFilesAndResetRemoveCentroids(t *testing.T) {
 	if err := d.Reset(); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range []string{neural.ModelCLIPViTB32, neural.ModelDINOv2Small} {
+	for _, m := range []string{neural.LegacyModelID, neural.ModelDINOv2Small} {
 		if c, _ := d.GetCentroids(m); len(c) != 0 {
 			t.Errorf("%s: Reset must clear centroids, got %d", m, len(c))
 		}
@@ -746,5 +750,53 @@ func TestSampleNeuralMean(t *testing.T) {
 	empty := openTestDB(t)
 	if m, n, err := empty.SampleNeuralMean(100); err != nil || m != nil || n != 0 {
 		t.Errorf("empty library: got %v %d %v", m, n, err)
+	}
+}
+
+// The retired model is no longer selectable, but older libraries still hold its rows. Deleting a
+// file must remove them too, or the database slowly fills with orphans.
+func TestDeletingFilesAlsoRemovesRetiredModelRows(t *testing.T) {
+	d := openTestDB(t)
+	add := func(path string) int64 {
+		if err := d.UpsertFile(path, int64(len(path)), 1, 10, 0, 0, []uint64{1}, "h264", 0, 0, nil); err != nil {
+			t.Fatal(err)
+		}
+		for model, dim := range map[string]int{neural.LegacyModelID: 512, neural.ModelDINOv2Small: 384} {
+			v := make([]float32, dim)
+			v[0] = 1
+			if err := d.SetNeuralModel(model); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.UpdateNeuralEmbeddings(path, neural.PackEmbeddings([][]float32{v})); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec, _ := d.GetFileByPath(path)
+		return rec.ID
+	}
+	rows := func(id int64) (n int) {
+		for _, m := range neural.StoredModelIDs() {
+			var c int
+			d.conn.QueryRow("SELECT COUNT(*) FROM "+embeddingsShadowTable+" WHERE dataset_id = ?", datasetIDForFileModel(id, m)).Scan(&c)
+			n += c
+		}
+		return n
+	}
+
+	a, b := add("/v/a.mp4"), add("/v/b.mp4")
+	if rows(a) != 2 || rows(b) != 2 {
+		t.Fatalf("setup: want 2 rows per file (one per namespace), got %d and %d", rows(a), rows(b))
+	}
+	if err := d.DeleteFile("/v/a.mp4"); err != nil {
+		t.Fatal(err)
+	}
+	if rows(a) != 0 {
+		t.Errorf("DeleteFile left %d embedding rows behind", rows(a))
+	}
+	if n, err := d.DeleteFiles([]string{"/v/b.mp4"}); err != nil || n != 1 {
+		t.Fatalf("DeleteFiles: %d %v", n, err)
+	}
+	if rows(b) != 0 {
+		t.Errorf("DeleteFiles left %d embedding rows behind", rows(b))
 	}
 }

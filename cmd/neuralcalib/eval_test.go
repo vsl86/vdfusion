@@ -176,7 +176,7 @@ func TestRunEvalEndToEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 			if both {
-				if err := d.SetNeuralModel(neural.ModelCLIPViTB32); err != nil {
+				if err := d.SetNeuralModel(neural.LegacyModelID); err != nil {
 					t.Fatal(err)
 				}
 				if err := d.UpdateNeuralEmbeddings(f.path, neural.PackEmbeddings(f.cl)); err != nil {
@@ -234,7 +234,7 @@ func TestRunEvalEndToEnd(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	metrics, err := runEval(prePath, postPath, pairsPath, []string{neural.ModelCLIPViTB32, neural.ModelDINOv2Small}, &out)
+	metrics, err := runEval(prePath, postPath, pairsPath, []string{neural.LegacyModelID, neural.ModelDINOv2Small}, &out)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -248,7 +248,7 @@ func TestRunEvalEndToEnd(t *testing.T) {
 	if m := byModel[neural.ModelDINOv2Small]; m.Positives != 3 || m.Negatives != 3 || !near(m.AUC, 1) {
 		t.Errorf("DINOv2 agrees with the reviewer, want 3/3 pairs and AUC 1, got %+v", m)
 	}
-	if m := byModel[neural.ModelCLIPViTB32]; !near(m.AUC, 0) {
+	if m := byModel[neural.LegacyModelID]; !near(m.AUC, 0) {
 		t.Errorf("CLIP disagrees with the reviewer, want AUC 0, got %+v", m)
 	}
 }
@@ -291,7 +291,7 @@ func TestRunEvalKnownUsesBlacklistAsNegatives(t *testing.T) {
 		for _, m := range []struct {
 			id string
 			e  [][]float32
-		}{{neural.ModelCLIPViTB32, clip}, {neural.ModelDINOv2Small, dino}} {
+		}{{neural.LegacyModelID, clip}, {neural.ModelDINOv2Small, dino}} {
 			if err := d.SetNeuralModel(m.id); err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +334,7 @@ func TestRunEvalKnownUsesBlacklistAsNegatives(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	metrics, err := runEvalKnown(dbPath, posPath, []string{neural.ModelCLIPViTB32, neural.ModelDINOv2Small}, &out)
+	metrics, err := runEvalKnown(dbPath, posPath, []string{neural.LegacyModelID, neural.ModelDINOv2Small}, &out)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -348,7 +348,7 @@ func TestRunEvalKnownUsesBlacklistAsNegatives(t *testing.T) {
 	if m := by[neural.ModelDINOv2Small]; m.Positives != 3 || m.Negatives != 4 || !near(m.AUC, 1) {
 		t.Errorf("DINOv2 should separate perfectly, got %+v", m)
 	}
-	if m := by[neural.ModelCLIPViTB32]; !near(m.AUC, 0) {
+	if m := by[neural.LegacyModelID]; !near(m.AUC, 0) {
 		t.Errorf("CLIP is inverted here, got %+v", m)
 	}
 }

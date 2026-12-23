@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"vdfusion/internal/neural"
 )
 
 type Settings struct {
@@ -82,10 +84,21 @@ func DefaultSettings() Settings {
 		ShowThumbnails:            true,
 		CleanupOrphans:            false,
 		NeuralBackendURL:          "http://127.0.0.1:8765",
-		NeuralModel:               "clip-vit-b32",
+		NeuralModel:               neural.DefaultModelID,
 		NeuralPhashGate:           60,
 		LocalNeuralPort:           8765,
 	}
+}
+
+// normalizeModel maps a model that is unknown or no longer offered (for example the retired
+// CLIP model in an old settings file) to the default, so nothing downstream sees it.
+func normalizeModel(id string) string {
+	for _, spec := range neural.ListModelSpecs() {
+		if spec.ID == id {
+			return id
+		}
+	}
+	return neural.DefaultModelID
 }
 
 func (sm *SettingsManager) Load() {
@@ -95,6 +108,7 @@ func (sm *SettingsManager) Load() {
 	if err == nil {
 		_ = json.Unmarshal(data, &sm.settings)
 	}
+	sm.settings.NeuralModel = normalizeModel(sm.settings.NeuralModel)
 }
 
 func (sm *SettingsManager) Save() error {
@@ -117,6 +131,7 @@ func (sm *SettingsManager) Get() Settings {
 }
 
 func (sm *SettingsManager) Update(s Settings) error {
+	s.NeuralModel = normalizeModel(s.NeuralModel)
 	sm.mu.Lock()
 	sm.settings = s
 	sm.mu.Unlock()

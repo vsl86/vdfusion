@@ -1,5 +1,5 @@
 """
-vdfusion neural backend — CLIP ViT-B/32 frame embedding service.
+vdfusion neural backend — DINOv2 frame embedding service.
 
 POST /embed   — accepts multipart/form-data with image files, returns embeddings
 GET  /health  — liveness probe
@@ -248,7 +248,7 @@ def preprocess(image_bytes: bytes) -> np.ndarray:
 
 app = FastAPI(
     title="vdfusion neural backend",
-    description="CLIP ViT-B/32 video-frame embedding service",
+    description="DINOv2 video-frame embedding service",
     version=VERSION,
 )
 
@@ -373,7 +373,7 @@ async def embed(
     images: Annotated[list[UploadFile], File(description="JPEG/PNG frames to embed")],
 ) -> dict:
     """
-    Accept up to MAX_BATCH images and return their L2-normalised CLIP embeddings.
+    Accept up to MAX_BATCH images and return their L2-normalised embeddings.
 
     Response:
         {"embeddings": [[f32, ...], ...]}   — one list per input image, same order

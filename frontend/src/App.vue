@@ -103,11 +103,6 @@
                 </div>
                 <div class="summary-stats" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border, rgba(255,255,255,0.08));">
                   <div class="stat-item">
-                    <div class="stat-value">{{ (stats.embedding_counts?.['clip-vit-b32'] ?? 0).toLocaleString() }}</div>
-                    <div class="stat-label">CLIP ViT-B/32</div>
-                  </div>
-                  <div class="stat-divider"></div>
-                  <div class="stat-item">
                     <div class="stat-value">{{ (stats.embedding_counts?.['dinov2-vits14'] ?? 0).toLocaleString() }}</div>
                     <div class="stat-label">DINOv2-Small</div>
                   </div>

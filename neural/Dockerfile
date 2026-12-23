@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # ──────────────────────────────────────────────────────────────────────────────
 # vdfusion neural backend
-# CLIP ViT-B/32 ONNX inference service
+# DINOv2 ONNX inference service
 #
 # Build:
 #   docker build -t vdfusion-neural ./neural
@@ -50,7 +50,7 @@ COPY download_model.py ./download_model.py
 VOLUME ["/models"]
 
 ENV MODEL_DIR=/models \
-    NEURAL_MODEL=clip-vit-b32 \
+    NEURAL_MODEL=dinov2-vits14 \
     MAX_BATCH=32 \
     ORT_THREADS=4 \
     PYTHONUNBUFFERED=1
@@ -61,5 +61,5 @@ ENTRYPOINT ["sh", "-c", "python download_model.py --output-dir /models && exec u
 EXPOSE 8765
 
 LABEL org.opencontainers.image.title="vdfusion-neural" \
-    org.opencontainers.image.description="CLIP ViT-B/32 frame embedding backend for vdfusion" \
+    org.opencontainers.image.description="DINOv2 frame embedding backend for vdfusion" \
     org.opencontainers.image.source="https://github.com/vsl86/vdfusion"

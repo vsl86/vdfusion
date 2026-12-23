@@ -14,9 +14,9 @@ func TestCrossQualitySlackIsPerModel(t *testing.T) {
 		model string
 		want  float64
 	}{
-		{neural.ModelCLIPViTB32, 0.02}, // calibrated on CLIP
-		{neural.ModelDINOv2Small, 0},   // off: its frame scores spread too widely for a fixed slack
-		{"", 0.02},                     // no model recorded: default (CLIP) behaviour
+		{neural.ModelDINOv2Small, 0}, // off: its frame scores spread too widely for a fixed slack
+		{"", 0},                      // no model recorded: the default model, DINOv2
+		{neural.LegacyModelID, defaultCrossQualitySlack}, // retired model: no longer special
 		{"some-unknown-model", defaultCrossQualitySlack},
 	} {
 		if got := e.resolveSlack(config.Settings{NeuralModel: tc.model}); got != tc.want {
