@@ -289,6 +289,42 @@ func compareModels(pre *db.Database, pairs []pairRec, labels []pairLabel, models
 			fmt.Fprintln(w)
 		}
 	}
+	// Do the models make different mistakes? Set each model's bar at its lowest confirmed duplicate
+	// (so every known duplicate is kept) and count the false matches that clear it.
+	if len(posIdx) > 0 && len(models) >= 2 {
+		bar := make([]float64, len(models))
+		for mi := range models {
+			bar[mi] = 2
+			for _, i := range posIdx {
+				bar[mi] = math.Min(bar[mi], scores[mi][i])
+			}
+		}
+		var nNeg int
+		alone := make([]int, len(models))
+		both := 0
+		for _, j := range common {
+			if labels[j] != negative {
+				continue
+			}
+			nNeg++
+			all := true
+			for mi := range models {
+				if scores[mi][j] >= bar[mi] {
+					alone[mi]++
+				} else {
+					all = false
+				}
+			}
+			if all {
+				both++
+			}
+		}
+		fmt.Fprintf(w, "\nbar = each model's lowest confirmed duplicate (keeps all %d known duplicates); false matches that clear it:\n", len(posIdx))
+		for mi, m := range models {
+			fmt.Fprintf(w, "  %-16s bar %.3f -> %5d of %d (%.1f%%)\n", m, bar[mi], alone[mi], nNeg, 100*float64(alone[mi])/float64(max(nNeg, 1)))
+		}
+		fmt.Fprintf(w, "  %-16s          -> %5d of %d (%.1f%%)   <- must clear every model's bar\n", "all models", both, nNeg, 100*float64(both)/float64(max(nNeg, 1)))
+	}
 	fmt.Fprintln(w, "\nAUC: chance a real duplicate outscores a false match (1.0 = perfect, 0.5 = coin flip).")
 	fmt.Fprintln(w, "FPR@95%: share of false matches still accepted at a threshold that keeps 95% of real duplicates.")
 	return out
