@@ -659,3 +659,43 @@ func TestDeleteFilesAndResetRemoveCentroids(t *testing.T) {
 		}
 	}
 }
+
+func TestHasValidNeuralEmbeddingsByIDDetectsWrongSize(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.SetNeuralModel(neural.ModelDINOv2Small); err != nil {
+		t.Fatal(err)
+	}
+	frames := func(dim int) []byte {
+		v := make([]float32, dim)
+		v[0] = 1
+		return neural.PackEmbeddings([][]float32{v, v})
+	}
+	ids := map[string]int64{}
+	for name, dim := range map[string]int{"/v/good.mp4": 384, "/v/clipsized.mp4": 512} {
+		if err := d.UpsertFile(name, int64(len(name)), 1, 10, 0, 0, []uint64{1}, "h264", 0, 0, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.UpdateNeuralEmbeddings(name, frames(dim)); err != nil {
+			t.Fatal(err)
+		}
+		rec, _ := d.GetFileByPath(name)
+		ids[name] = rec.ID
+	}
+
+	for _, tc := range []struct {
+		name string
+		id   int64
+		dim  int
+		want bool
+	}{
+		{"correct size", ids["/v/good.mp4"], 384, true},
+		{"CLIP-sized vectors under the DINOv2 name", ids["/v/clipsized.mp4"], 384, false},
+		{"existence only (dim 0)", ids["/v/clipsized.mp4"], 0, true},
+		{"no embeddings at all", 999999, 384, false},
+	} {
+		got, err := d.HasValidNeuralEmbeddingsByID(tc.id, tc.dim)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %v (err %v), want %v", tc.name, got, err, tc.want)
+		}
+	}
+}

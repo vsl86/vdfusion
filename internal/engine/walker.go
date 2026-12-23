@@ -212,6 +212,18 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 
 	w.report(0, totalFiles, "scanning", "", startTime)
 
+	// Size of one embedding for the model in use; 0 when neural indexing is off.
+	neuralDim := 0
+	if w.neuralClient != nil || w.neuralBatchEmbedder != nil {
+		model := cfg.NeuralModel
+		if model == "" {
+			model = neural.DefaultModelID
+		}
+		if spec, err := neural.GetModelSpec(model); err == nil {
+			neuralDim = spec.EmbeddingDim
+		}
+	}
+
 	var processedCount int64
 	var workerWg sync.WaitGroup
 	filesChan := make(chan string, 100)
@@ -256,7 +268,7 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 				modTime := fileInfo.ModTime().Unix()
 				needsNeural := false
 				if existing != nil && (w.neuralClient != nil || w.neuralBatchEmbedder != nil) {
-					hasEmb, _ := w.db.HasNeuralEmbeddingsByID(existing.ID)
+					hasEmb, _ := w.db.HasValidNeuralEmbeddingsByID(existing.ID, neuralDim)
 					needsNeural = !hasEmb
 				}
 				isUnmodified := existing != nil && existing.Size == fileInfo.Size() && existing.Modified == modTime
@@ -349,9 +361,11 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 								} else if w.neuralClient != nil {
 									embeddings, nerr = w.neuralClient.Embed(ctx, jpegFrames)
 								}
-								if nerr == nil {
+								if nerr == nil && validEmbeddings(embeddings, neuralDim) {
 									neuralBlob := neural.PackEmbeddings(embeddings)
 									_ = w.db.UpdateNeuralEmbeddings(path, neuralBlob)
+								} else if nerr == nil {
+									log.Printf("Walker: rejecting embeddings for %s: unexpected vector size (want %d)", path, neuralDim)
 								}
 							}
 						}
@@ -417,7 +431,7 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 					}
 					var neuralBlob []byte
 					for _, peerFile := range peers {
-						hasEmb, err := w.db.HasNeuralEmbeddingsByID(peerFile.ID)
+						hasEmb, err := w.db.HasValidNeuralEmbeddingsByID(peerFile.ID, neuralDim)
 						if err != nil || !hasEmb {
 							continue
 						}
@@ -500,6 +514,8 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 					}
 					if nerr != nil {
 						log.Printf("Walker: neural embed failed for %s: %v", path, nerr)
+					} else if !validEmbeddings(embeddings, neuralDim) {
+						log.Printf("Walker: rejecting embeddings for %s: unexpected vector size (want %d)", path, neuralDim)
 					} else {
 						neuralBlob = neural.PackEmbeddings(embeddings)
 					}
@@ -536,6 +552,23 @@ func (w *Walker) IndexPaths(ctx context.Context, paths []string, cfg config.Sett
 	log.Printf("Walker: Indexing complete. Found %d new/modified files.", len(dirtyPaths))
 	w.report(totalFiles, totalFiles, "comparing", "Grouping duplicates...", startTime)
 	return dirtyPaths, nil
+}
+
+// validEmbeddings rejects vectors whose size does not belong to the model in use. Stored under
+// that model's name they would never match anything and would hide the file from neural matching.
+func validEmbeddings(embs [][]float32, dim int) bool {
+	if len(embs) == 0 {
+		return false
+	}
+	if dim <= 0 {
+		return true
+	}
+	for _, e := range embs {
+		if len(e) != dim {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *Walker) report(current, total int, phase string, lastFile string, startTime time.Time) {
