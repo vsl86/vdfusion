@@ -285,6 +285,32 @@ func runEvalKnown(dbPath, positivesPath string, models []string, w io.Writer) ([
 	}
 	defer d.Close()
 
+	isPositive := map[[2]string]bool{}
+	pairs := append([]pairRec(nil), positives...)
+	labels := make([]pairLabel, len(pairs))
+	for i, p := range positives {
+		labels[i] = positive
+		isPositive[[2]string{p.HA, p.HB}], isPositive[[2]string{p.HB, p.HA}] = true, true
+	}
+	negPairs, err := blacklistPairs(d, isPositive)
+	if err != nil {
+		return nil, err
+	}
+	nNeg := len(negPairs)
+	for _, p := range negPairs {
+		pairs = append(pairs, p)
+		labels = append(labels, negative)
+	}
+	fmt.Fprintf(w, "confirmed duplicates: %d | known false matches (from the blacklist): %d\n", len(positives), nNeg)
+	if len(positives) == 0 || nNeg == 0 {
+		return nil, fmt.Errorf("need at least one confirmed duplicate and one blacklisted pair")
+	}
+	return compareModels(d, pairs, labels, models, w), nil
+}
+
+// blacklistPairs returns every pair of files inside a blacklist group (known false matches),
+// skipping pairs listed in exclude.
+func blacklistPairs(d *db.Database, exclude map[[2]string]bool) ([]pairRec, error) {
 	files, err := d.GetAllFiles()
 	if err != nil {
 		return nil, err
@@ -299,16 +325,8 @@ func runEvalKnown(dbPath, positivesPath string, models []string, w io.Writer) ([
 	if err != nil {
 		return nil, err
 	}
-
-	isPositive := map[[2]string]bool{}
-	pairs := append([]pairRec(nil), positives...)
-	labels := make([]pairLabel, len(pairs))
-	for i, p := range positives {
-		labels[i] = positive
-		isPositive[[2]string{p.HA, p.HB}], isPositive[[2]string{p.HB, p.HA}] = true, true
-	}
+	var out []pairRec
 	seen := map[[2]string]bool{}
-	nNeg := 0
 	for _, g := range groups {
 		var members []string
 		for _, h := range g.IdentifierHashes {
@@ -319,19 +337,76 @@ func runEvalKnown(dbPath, positivesPath string, models []string, w io.Writer) ([
 		for i := 0; i < len(members); i++ {
 			for j := i + 1; j < len(members); j++ {
 				k := [2]string{members[i], members[j]}
-				if seen[k] || isPositive[k] || members[i] == members[j] {
+				if seen[k] || exclude[k] || members[i] == members[j] {
 					continue
 				}
 				seen[k], seen[[2]string{k[1], k[0]}] = true, true
-				pairs = append(pairs, pairRec{A: pathOf[members[i]], B: pathOf[members[j]], HA: members[i], HB: members[j]})
-				labels = append(labels, negative)
-				nNeg++
+				out = append(out, pairRec{A: pathOf[members[i]], B: pathOf[members[j]], HA: members[i], HB: members[j]})
 			}
 		}
 	}
-	fmt.Fprintf(w, "confirmed duplicates: %d | known false matches (from the blacklist): %d\n", len(positives), nNeg)
-	if len(positives) == 0 || nNeg == 0 {
-		return nil, fmt.Errorf("need at least one confirmed duplicate and one blacklisted pair")
+	return out, nil
+}
+
+func percentile(sorted []float64, p float64) float64 {
+	if len(sorted) == 0 {
+		return 0
 	}
-	return compareModels(d, pairs, labels, models, w), nil
+	return sorted[min(int(p*float64(len(sorted))), len(sorted)-1)]
+}
+
+// describeBlacklist shows how each model scores the pairs the user already rejected, which
+// needs no confirmed duplicates: each of these pairs was proposed by a model and judged false.
+func describeBlacklist(dbPath string, models []string, w io.Writer) error {
+	d, err := db.OpenReadOnly(dbPath)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	pairs, err := blacklistPairs(d, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "known false matches (blacklisted pairs): %d\n\n", len(pairs))
+	marks := []float64{0.80, 0.84, 0.90, 0.95}
+	fmt.Fprintf(w, "%-16s %7s %6s %6s %6s %6s %6s", "model", "scored", "min", "p25", "median", "p75", "max")
+	for _, m := range marks {
+		fmt.Fprintf(w, " %6s", fmt.Sprintf(">=%.2f", m))
+	}
+	fmt.Fprintln(w)
+	for _, m := range models {
+		d.UseModelInMemory(m)
+		cache := map[string][][]float32{}
+		embOf := func(path string) [][]float32 {
+			if e, ok := cache[path]; ok {
+				return e
+			}
+			var e [][]float32
+			if rec, err := d.GetFileByPath(path); err == nil && rec != nil {
+				e = rec.NeuralEmbeddings
+			}
+			cache[path] = e
+			return e
+		}
+		var scores []float64
+		for _, p := range pairs {
+			if sc, ok := engine.PairScore(embOf(p.A), embOf(p.B)); ok {
+				scores = append(scores, sc)
+			}
+		}
+		sort.Float64s(scores)
+		fmt.Fprintf(w, "%-16s %7d %6.3f %6.3f %6.3f %6.3f %6.3f", m, len(scores), percentile(scores, 0), percentile(scores, 0.25),
+			percentile(scores, 0.5), percentile(scores, 0.75), percentile(scores, 0.9999))
+		for _, mk := range marks {
+			n := 0
+			for _, sc := range scores {
+				if sc >= mk {
+					n++
+				}
+			}
+			fmt.Fprintf(w, " %5.1f%%", 100*float64(n)/float64(max(len(scores), 1)))
+		}
+		fmt.Fprintln(w)
+	}
+	return nil
 }
