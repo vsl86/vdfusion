@@ -831,6 +831,72 @@ func (d *Database) HasValidNeuralEmbeddingsByID(fileID int64, dim int) (bool, er
 	return dim <= 0 || size == dim*4, nil
 }
 
+// SampleNeuralMean returns the mean embedding of the active model over roughly maxFiles files
+// spread evenly across the library, and how many frames it averaged. The sample is a fixed
+// stride over file ids, so repeated scans of an unchanged library get the same mean. Frames whose
+// size does not belong to the model are ignored. The mean is what a "typical" frame looks like;
+// subtracting it removes the look every video of the library shares.
+func (d *Database) SampleNeuralMean(maxFiles int) ([]float32, int, error) {
+	var total int
+	if err := d.conn.QueryRow("SELECT COUNT(*) FROM files").Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	step := 1
+	if maxFiles > 0 && total > maxFiles {
+		step = total / maxFiles
+	}
+	rows, err := d.conn.Query("SELECT id FROM files WHERE id % ? = 0", step)
+	if err != nil {
+		return nil, 0, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+
+	dim := 0
+	if spec, err := neural.GetModelSpec(d.GetNeuralModel()); err == nil {
+		dim = spec.EmbeddingDim
+	}
+	var sum []float64
+	frames := 0
+	for _, id := range ids {
+		vecs, err := d.loadNeuralEmbeddingsByID(id)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, v := range vecs {
+			if dim == 0 {
+				dim = len(v)
+			}
+			if len(v) != dim {
+				continue
+			}
+			if sum == nil {
+				sum = make([]float64, dim)
+			}
+			for i, x := range v {
+				sum[i] += float64(x)
+			}
+			frames++
+		}
+	}
+	if frames == 0 {
+		return nil, 0, nil
+	}
+	mean := make([]float32, len(sum))
+	for i := range sum {
+		mean[i] = float32(sum[i] / float64(frames))
+	}
+	return mean, frames, nil
+}
+
 func (d *Database) GetMeta(key string) (string, error) {
 	var val string
 	err := d.conn.QueryRow("SELECT value FROM meta WHERE key = ?", key).Scan(&val)

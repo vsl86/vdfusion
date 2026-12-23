@@ -699,3 +699,52 @@ func TestHasValidNeuralEmbeddingsByIDDetectsWrongSize(t *testing.T) {
 		}
 	}
 }
+
+func TestSampleNeuralMean(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.SetNeuralModel(neural.ModelDINOv2Small); err != nil {
+		t.Fatal(err)
+	}
+	basis := func(dim, axis int) []float32 {
+		v := make([]float32, dim)
+		v[axis] = 1
+		return v
+	}
+	add := func(path string, dim int, axes ...int) {
+		if err := d.UpsertFile(path, int64(len(path)), 1, 10, 0, 0, []uint64{1}, "h264", 0, 0, nil); err != nil {
+			t.Fatal(err)
+		}
+		var frames [][]float32
+		for _, a := range axes {
+			frames = append(frames, basis(dim, a))
+		}
+		if err := d.UpdateNeuralEmbeddings(path, neural.PackEmbeddings(frames)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{"/v/a.mp4", "/v/bb.mp4", "/v/ccc.mp4"} {
+		add(p, 384, 0, 1) // two frames each: e0 and e1
+	}
+	add("/v/clipsized.mp4", 512, 2, 2) // wrong size for the model: must not skew the mean
+
+	mean, frames, err := d.SampleNeuralMean(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frames != 6 || len(mean) != 384 {
+		t.Fatalf("want 6 frames of dim 384, got %d frames of dim %d", frames, len(mean))
+	}
+	if math.Abs(float64(mean[0])-0.5) > 1e-6 || math.Abs(float64(mean[1])-0.5) > 1e-6 || mean[2] != 0 {
+		t.Errorf("mean should be (0.5, 0.5, 0, ...), got %v %v %v", mean[0], mean[1], mean[2])
+	}
+	again, _, _ := d.SampleNeuralMean(100)
+	for i := range mean {
+		if mean[i] != again[i] {
+			t.Fatal("sampling must be deterministic so repeated scans agree")
+		}
+	}
+	empty := openTestDB(t)
+	if m, n, err := empty.SampleNeuralMean(100); err != nil || m != nil || n != 0 {
+		t.Errorf("empty library: got %v %d %v", m, n, err)
+	}
+}

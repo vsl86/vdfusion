@@ -23,6 +23,7 @@ export namespace config {
 	    neural_backend_enabled: boolean;
 	    neural_backend_url: string;
 	    neural_phash_gate: number;
+	    neural_center_embeddings: boolean;
 	    local_neural_engine: boolean;
 	    local_neural_lan_server: boolean;
 	    local_neural_port: number;
@@ -55,6 +56,7 @@ export namespace config {
 	        this.neural_backend_enabled = source["neural_backend_enabled"];
 	        this.neural_backend_url = source["neural_backend_url"];
 	        this.neural_phash_gate = source["neural_phash_gate"];
+	        this.neural_center_embeddings = source["neural_center_embeddings"];
 	        this.local_neural_engine = source["local_neural_engine"];
 	        this.local_neural_lan_server = source["local_neural_lan_server"];
 	        this.local_neural_port = source["local_neural_port"];
