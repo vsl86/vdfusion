@@ -47,6 +47,7 @@ func main() {
 		durDiff   = flag.Float64("dur-diff", 20, "allowed duration difference in percent")
 		gate      = flag.Float64("gate", 60, "neural pHash gate")
 		workers   = flag.Int("workers", runtime.NumCPU(), "comparison workers")
+		center    = flag.Bool("center", false, "center embeddings on the library mean before comparing")
 		peak      = flag.Bool("peak", true, "use peak-frame verification")
 		filterDur = flag.Bool("filter-duration", false, "apply the duration clamp from Settings")
 		durMin    = flag.Float64("dur-min", 0, "minimum duration tolerance in seconds (with -filter-duration)")
@@ -160,6 +161,7 @@ func main() {
 		NeuralPhashGate:           *gate,
 		Concurrency:               *workers,
 		NeuralBackendEnabled:      true,
+		CenterEmbeddings:          *center,
 		NeuralModel:               *model,
 	}
 	if *sweep != "" {

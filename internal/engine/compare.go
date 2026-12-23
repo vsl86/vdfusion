@@ -23,6 +23,9 @@ type ComparisonEngine struct {
 	db       *db.Database
 	embCache sync.Map
 
+	// center is the library's mean frame while a Compare with centering is running (nil otherwise).
+	center []float32
+
 	peakOff bool // tools/tests: decide on the average score alone, as before peak-frame verification
 
 	edgeHook func(a, b *db.FileRecord, score float64) // tools/tests: called for every accepted pair
@@ -101,9 +104,53 @@ func PairScore(a, b [][]float32) (score float64, ok bool) {
 	return (m.avg + 1.0) / 2.0, true
 }
 
+const (
+	centeringSampleFiles = 2000 // files averaged to estimate the library's mean frame
+	minCenteringFrames   = 1000 // below this the mean is too noisy to be worth subtracting
+)
+
+// centerFrames returns unit-length copies of frames with mean subtracted. Frames of a different
+// size are returned untouched so the size mismatch is still visible downstream.
+func centerFrames(frames [][]float32, mean []float32) [][]float32 {
+	out := make([][]float32, len(frames))
+	for i, f := range frames {
+		if len(f) != len(mean) {
+			out[i] = f
+			continue
+		}
+		v := make([]float32, len(f))
+		var norm float64
+		for j := range f {
+			d := f[j] - mean[j]
+			v[j] = d
+			norm += float64(d) * float64(d)
+		}
+		if norm > 1e-12 {
+			inv := float32(1 / math.Sqrt(norm))
+			for j := range v {
+				v[j] *= inv
+			}
+		}
+		out[i] = v
+	}
+	return out
+}
+
 func (e *ComparisonEngine) getOrLoadEmbeddings(r *db.FileRecord) [][]float32 {
 	if len(r.NeuralEmbeddings) > 0 {
-		return r.NeuralEmbeddings
+		if e.center == nil {
+			return r.NeuralEmbeddings
+		}
+		if r.ID != 0 {
+			if cached, ok := e.embCache.Load(r.ID); ok {
+				return cached.([][]float32)
+			}
+		}
+		c := centerFrames(r.NeuralEmbeddings, e.center)
+		if r.ID != 0 {
+			e.embCache.Store(r.ID, c)
+		}
+		return c
 	}
 	if e.db == nil {
 		return nil
@@ -115,6 +162,9 @@ func (e *ComparisonEngine) getOrLoadEmbeddings(r *db.FileRecord) [][]float32 {
 	if err != nil || len(embs) == 0 {
 		e.embCache.Store(r.ID, [][]float32(nil))
 		return nil
+	}
+	if e.center != nil {
+		embs = centerFrames(embs, e.center)
 	}
 	e.embCache.Store(r.ID, embs)
 	return embs
@@ -134,6 +184,25 @@ func (e *ComparisonEngine) Compare(ctx context.Context, records []db.FileRecord,
 	e.embCache = sync.Map{}
 
 	e.slackValue = e.resolveSlack(cfg)
+
+	e.center = nil
+	defer func() { e.center = nil }()
+	if cfg.CenterEmbeddings && e.db != nil {
+		mean, frames, err := e.db.SampleNeuralMean(centeringSampleFiles)
+		switch {
+		case err != nil:
+			log.Printf("ComparisonEngine: centering skipped: %v", err)
+		case frames < minCenteringFrames:
+			if reporter != nil {
+				reporter.BroadcastLog("warning", fmt.Sprintf("Comparison: centering skipped, only %d frames to estimate the library mean from", frames))
+			}
+		default:
+			e.center = mean
+			if reporter != nil {
+				reporter.BroadcastLog("info", fmt.Sprintf("Comparison: embeddings centered on the library mean (%d frames sampled)", frames))
+			}
+		}
+	}
 
 	ignoredPairs := make(map[string]map[string]bool)
 	for _, ig := range ignoredGroups {

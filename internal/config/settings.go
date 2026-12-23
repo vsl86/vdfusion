@@ -40,6 +40,10 @@ type Settings struct {
 	NeuralBackendURL     string  `json:"neural_backend_url"`
 	NeuralModel          string  `json:"neural_model"`
 	NeuralPhashGate      float64 `json:"neural_phash_gate"`
+	// CenterEmbeddings subtracts the library's average frame from every embedding before they are
+	// compared, which removes the look all videos share (set, skin tones, studio lighting). It
+	// shifts the score scale, so thresholds need re-tuning when it is switched.
+	CenterEmbeddings bool `json:"neural_center_embeddings"`
 
 	// Apple Silicon / macOS Native CoreML backend
 	LocalNeuralEngine    bool `json:"local_neural_engine"`

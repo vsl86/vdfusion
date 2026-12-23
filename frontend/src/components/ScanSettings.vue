@@ -363,6 +363,17 @@
           </div>
 
           <div class="setting-row" style="margin-top: 20px;">
+            <label class="filter-check">
+              <input type="checkbox" v-model="settings.neural_center_embeddings" />
+              <span style="font-weight: 500;">Center embeddings on the library average</span>
+            </label>
+            <small style="display: block; margin-top: 6px; color: var(--text-secondary);">
+              Removes the look every video of your library shares, so look-alikes (same set or cast, different scene) score lower
+              while real duplicates stay high. Scores change scale (they come out lower): after switching it on, lower the similarity threshold and compare the results.
+            </small>
+          </div>
+
+          <div class="setting-row" style="margin-top: 20px;">
             <div class="filter-row" style="margin-top: 0; margin-bottom: 8px;">
               <span style="font-weight: 500;">pHash Pre-Filter Gate</span>
             </div>
@@ -549,6 +560,7 @@ const settings = ref({
   neural_backend_url: 'http://127.0.0.1:8765',
   neural_model: 'clip-vit-b32',
   neural_phash_gate: 60,
+  neural_center_embeddings: false,
   local_neural_engine: false,
   local_neural_lan_server: false,
   local_neural_port: 8765
@@ -940,6 +952,7 @@ const refresh = async () => {
     ])
     if (s) {
       if (s.neural_phash_gate === undefined) s.neural_phash_gate = 60
+      if (s.neural_center_embeddings === undefined) s.neural_center_embeddings = false
       if (!s.neural_model) s.neural_model = 'clip-vit-b32'
       if (isRemote.value) {
         s.local_neural_engine = false
