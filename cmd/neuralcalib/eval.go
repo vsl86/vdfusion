@@ -186,6 +186,12 @@ func runEval(prePath, postPath, pairsPath string, models []string, w io.Writer) 
 		return nil, fmt.Errorf("need at least one confirmed duplicate and one not-a-match pair to compare models")
 	}
 
+	return compareModels(pre, pairs, labels, models, w), nil
+}
+
+// compareModels scores the labeled pairs under each model (using the embeddings in pre) and
+// reports how well each model separates positives from negatives.
+func compareModels(pre *db.Database, pairs []pairRec, labels []pairLabel, models []string, w io.Writer) []modelMetrics {
 	// Score each labeled pair under each model.
 	scores := make([]map[int]float64, len(models))
 	missing := make([]int, len(models))
@@ -259,5 +265,73 @@ func runEval(prePath, postPath, pairsPath string, models []string, w io.Writer) 
 	}
 	fmt.Fprintln(w, "\nAUC: chance a real duplicate outscores a false match (1.0 = perfect, 0.5 = coin flip).")
 	fmt.Fprintln(w, "FPR@95%: share of false matches still accepted at a threshold that keeps 95% of real duplicates.")
-	return out, nil
+	return out
+}
+
+// runEvalKnown evaluates on a single database that needs no review session: pairs inside the
+// blacklist are the negatives, and the exported pairs (confirmed duplicates) are the positives.
+func runEvalKnown(dbPath, positivesPath string, models []string, w io.Writer) ([]modelMetrics, error) {
+	raw, err := os.ReadFile(positivesPath)
+	if err != nil {
+		return nil, err
+	}
+	var positives []pairRec
+	if err := json.Unmarshal(raw, &positives); err != nil {
+		return nil, err
+	}
+	d, err := db.OpenReadOnly(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+
+	files, err := d.GetAllFiles()
+	if err != nil {
+		return nil, err
+	}
+	pathOf := make(map[string]string, len(files))
+	for _, f := range files {
+		if _, dup := pathOf[f.IdentifierHash]; !dup {
+			pathOf[f.IdentifierHash] = f.Path
+		}
+	}
+	groups, err := d.GetIgnoredGroups()
+	if err != nil {
+		return nil, err
+	}
+
+	isPositive := map[[2]string]bool{}
+	pairs := append([]pairRec(nil), positives...)
+	labels := make([]pairLabel, len(pairs))
+	for i, p := range positives {
+		labels[i] = positive
+		isPositive[[2]string{p.HA, p.HB}], isPositive[[2]string{p.HB, p.HA}] = true, true
+	}
+	seen := map[[2]string]bool{}
+	nNeg := 0
+	for _, g := range groups {
+		var members []string
+		for _, h := range g.IdentifierHashes {
+			if _, ok := pathOf[h]; ok {
+				members = append(members, h)
+			}
+		}
+		for i := 0; i < len(members); i++ {
+			for j := i + 1; j < len(members); j++ {
+				k := [2]string{members[i], members[j]}
+				if seen[k] || isPositive[k] || members[i] == members[j] {
+					continue
+				}
+				seen[k], seen[[2]string{k[1], k[0]}] = true, true
+				pairs = append(pairs, pairRec{A: pathOf[members[i]], B: pathOf[members[j]], HA: members[i], HB: members[j]})
+				labels = append(labels, negative)
+				nNeg++
+			}
+		}
+	}
+	fmt.Fprintf(w, "confirmed duplicates: %d | known false matches (from the blacklist): %d\n", len(positives), nNeg)
+	if len(positives) == 0 || nNeg == 0 {
+		return nil, fmt.Errorf("need at least one confirmed duplicate and one blacklisted pair")
+	}
+	return compareModels(d, pairs, labels, models, w), nil
 }
