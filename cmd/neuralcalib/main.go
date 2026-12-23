@@ -127,6 +127,7 @@ func main() {
 	if *model == "" {
 		*model = d.GetNeuralModel()
 	}
+	d.UseModelInMemory(*model)
 
 	t0 := time.Now()
 	loadRecords := d.GetFilesByPrefixes
