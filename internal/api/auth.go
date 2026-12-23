@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -35,8 +36,11 @@ type AccessKeys struct {
 	failures map[string]*authFailure
 }
 
+// authFailure tracks the wrong keys one client has presented. Brute force means many different
+// guesses, so only distinct wrong keys count: a stale tab retrying the same old key forever, or a
+// page that has not got its key yet, must never lock the real user out.
 type authFailure struct {
-	count      int
+	keys       map[[32]byte]struct{}
 	windowEnd  time.Time
 	blockUntil time.Time
 }
@@ -114,7 +118,7 @@ func (a *AccessKeys) blocked(ip string) bool {
 	return f != nil && time.Now().Before(f.blockUntil)
 }
 
-func (a *AccessKeys) recordFailure(ip string) {
+func (a *AccessKeys) recordFailure(ip, presented string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
@@ -128,14 +132,14 @@ func (a *AccessKeys) recordFailure(ip string) {
 		f = &authFailure{}
 		a.failures[ip] = f
 	}
-	if now.After(f.windowEnd) {
-		f.count = 0
+	if now.After(f.windowEnd) || f.keys == nil {
+		f.keys = map[[32]byte]struct{}{}
 		f.windowEnd = now.Add(authFailWindow)
 	}
-	f.count++
-	if f.count >= maxAuthFailures {
+	f.keys[sha256.Sum256([]byte(presented))] = struct{}{}
+	if len(f.keys) >= maxAuthFailures {
 		f.blockUntil = now.Add(authBlockFor)
-		f.count = 0
+		f.keys = map[[32]byte]struct{}{}
 	}
 }
 
@@ -203,13 +207,20 @@ func (s *Server) accessKeyMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		presented := presentedKey(r)
+		if presented == "" {
+			// No key is not a guess: never counted, and never answered with 429, so the page can
+			// always get the 401 that makes it show the key prompt.
+			s.jsonError(w, "access key required", http.StatusUnauthorized)
+			return
+		}
 		ip := clientIP(r)
 		if keys.blocked(ip) {
 			s.jsonError(w, "too many failed attempts, try again later", http.StatusTooManyRequests)
 			return
 		}
-		if !keys.matches(presentedKey(r)) {
-			keys.recordFailure(ip)
+		if !keys.matches(presented) {
+			keys.recordFailure(ip, presented)
 			s.jsonError(w, "access key required", http.StatusUnauthorized)
 			return
 		}
