@@ -403,7 +403,7 @@ func (a *App) ExcludeGroup(label string, paths []string) error {
 	if err := a.db.AddIgnoredGroup(label, hashes); err != nil {
 		return err
 	}
-	a.resultsManager.RemoveFiles(paths)
+	a.resultsManager.ExcludeFiles(paths)
 	a.reporter.BroadcastResultsUpdated("excluded", a.resultsManager.Count())
 	return nil
 }

@@ -453,6 +453,33 @@ const loadResults = (append = false) => {
   return currentLoad
 }
 
+// Applies a server-side removal to the groups already loaded. A file can sit in several groups,
+// and a group left with fewer than two files disappears. minHits restricts the change to groups
+// holding at least that many of the paths (the "not a match" rule).
+const removePathsFromGroups = (paths, minHits = 1) => {
+  const gone = new Set(paths)
+  results.value = results.value.flatMap(group => {
+    const hits = group.files.reduce((n, f) => n + (gone.has(f.path) ? 1 : 0), 0)
+    if (hits === 0 || hits < minHits) return [group]
+    const files = group.files.filter(f => !gone.has(f.path))
+    return files.length < 2 ? [] : [{ ...group, files }]
+  })
+}
+
+// The server knows the exact counts (each file counted once even if it is in several groups), so
+// re-read them instead of doing arithmetic that assumes every file sits in one group.
+const refreshTotals = async () => {
+  try {
+    const res = await GetResults(0, 1)
+    if (res && typeof res.total === 'number') {
+      totalFiles.value = res.total_files || 0
+      totalResults.value = Math.max(res.total - clientHiddenGroups, 0)
+    }
+  } catch (e) {
+    console.error('Could not refresh result counts', e)
+  }
+}
+
 // The observer only fires on visibility changes, so a hit during a load must be re-checked once it ends.
 let sentinelVisible = false
 const loadMoreIfNeeded = () => {
@@ -841,18 +868,8 @@ const deleteItem = async (path) => {
       lastLocalActionTime.value = Date.now()
       setStatus('Deleting...')
       await DeleteFiles([path])
-      const groupIndex = results.value.findIndex(g => g.files.some(f => f.path === path))
-      if (groupIndex !== -1) {
-        const group = results.value[groupIndex]
-        group.files = group.files.filter(f => f.path !== path)
-        totalFiles.value--
-
-        if (group.files.length < 2) {
-          totalResults.value--
-          totalFiles.value -= group.files.length
-          results.value.splice(groupIndex, 1)
-        }
-      }
+      removePathsFromGroups([path])
+      await refreshTotals()
       const newThumbs = { ...thumbnails.value }
       delete newThumbs[path]
       thumbnails.value = newThumbs
@@ -996,26 +1013,8 @@ const deleteSelected = async () => {
       const deletedSize = selectionTotalSize.value
       await DeleteFiles(paths)
 
-      const groupsToRemoveIndices = []
-      results.value.forEach((group, idx) => {
-        const originalGroupLength = group.files.length
-        const remainingFiles = group.files.filter(f => !paths.includes(f.path))
-        const removedCount = originalGroupLength - remainingFiles.length
-
-        if (removedCount > 0) {
-          totalFiles.value -= removedCount
-          group.files = remainingFiles
-
-          if (group.files.length < 2) {
-            groupsToRemoveIndices.push(idx)
-            totalResults.value--
-            totalFiles.value -= group.files.length
-          }
-        }
-      })
-      groupsToRemoveIndices.sort((a, b) => b - a).forEach(idx => {
-        results.value.splice(idx, 1)
-      })
+      removePathsFromGroups(paths)
+      await refreshTotals()
 
       const newThumbs = { ...thumbnails.value }
       paths.forEach(p => { delete newThumbs[p] })
@@ -1074,20 +1073,9 @@ const markNotMatch = async () => {
       await ExcludeGroup(g.label, g.paths)
     }
 
-    const affectedGroupIndices = []
-    results.value.forEach((group, idx) => {
-      const selectedInGroup = group.files.filter(f => selectedItems.value[f.path])
-      if (selectedInGroup.length >= 2) {
-        affectedGroupIndices.push(idx)
-      }
-    })
-
-    affectedGroupIndices.sort((a, b) => b - a).forEach(idx => {
-      const g = results.value[idx]
-      totalResults.value--
-      totalFiles.value -= g.files.length
-      results.value.splice(idx, 1)
-    })
+    // Same rule as the server: in groups holding two or more of an excluded set, drop those files.
+    for (const g of groupsToExclude) removePathsFromGroups(g.paths, 2)
+    await refreshTotals()
 
     emit('results-changed')
     setStatus(`Marked ${groupsToExclude.length} group(s) as not a match.`, 5000)
@@ -1102,8 +1090,7 @@ const markNotMatch = async () => {
 }
 
 const removeFromList = () => {
-  // Track removed items to adjust counts
-  const pathsToRemove = Object.keys(selectedItems.value)
+  const shownBefore = new Set(results.value.flatMap(g => g.files.map(f => f.path)))
 
   const groupsToRemoveIndices = []
   results.value.forEach((group, idx) => {
@@ -1112,13 +1099,11 @@ const removeFromList = () => {
     const removedCount = originalLen - remaining.length
 
     if (removedCount > 0) {
-      totalFiles.value -= removedCount
       group.files = remaining
 
       if (group.files.length < 2) {
         groupsToRemoveIndices.push(idx)
         totalResults.value--
-        totalFiles.value -= group.files.length
       }
     }
   })
@@ -1127,6 +1112,8 @@ const removeFromList = () => {
   groupsToRemoveIndices.sort((a, b) => b - a).forEach(idx => {
     results.value.splice(idx, 1)
   })
+  const shownAfter = new Set(results.value.flatMap(g => g.files.map(f => f.path)))
+  totalFiles.value = Math.max(0, totalFiles.value - (shownBefore.size - shownAfter.size))
 
   selectedItems.value = {}
   emit('results-changed')

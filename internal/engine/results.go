@@ -42,6 +42,17 @@ func NewResultsManager() *ResultsManager {
 	return &ResultsManager{}
 }
 
+// distinctFiles counts each file once, even when it appears in several groups.
+func distinctFiles(groups []DuplicateGroup) int {
+	seen := make(map[string]struct{})
+	for _, g := range groups {
+		for _, f := range g.Files {
+			seen[f.Path] = struct{}{}
+		}
+	}
+	return len(seen)
+}
+
 func (rm *ResultsManager) SetResults(results []DuplicateGroup) {
 	// Sort results by similarity descending
 	sort.Slice(results, func(i, j int) bool {
@@ -53,10 +64,7 @@ func (rm *ResultsManager) SetResults(results []DuplicateGroup) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
 	rm.results = results
-	rm.totalFiles = 0
-	for _, g := range results {
-		rm.totalFiles += len(g.Files)
-	}
+	rm.totalFiles = distinctFiles(results)
 }
 
 func getGroupSimilarity(g DuplicateGroup) float64 {
@@ -144,7 +152,6 @@ func (rm *ResultsManager) RemoveFiles(paths []string) {
 	}
 
 	var newResults []DuplicateGroup
-	newTotalFiles := 0
 	for _, group := range rm.results {
 		var newFiles []FileInfo
 		for _, file := range group.Files {
@@ -155,11 +162,49 @@ func (rm *ResultsManager) RemoveFiles(paths []string) {
 		if len(newFiles) > 1 {
 			group.Files = newFiles
 			newResults = append(newResults, group)
-			newTotalFiles += len(newFiles)
 		}
 	}
 	rm.results = newResults
-	rm.totalFiles = newTotalFiles
+	rm.totalFiles = distinctFiles(newResults)
+}
+
+// ExcludeFiles applies "these files are not a match": in every group that holds at least two of
+// them they are removed (a group left with fewer than two files disappears). Groups holding only
+// one of them keep it, because that file may still legitimately match the others there.
+func (rm *ResultsManager) ExcludeFiles(paths []string) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
+
+	excluded := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		excluded[p] = true
+	}
+
+	var newResults []DuplicateGroup
+	for _, group := range rm.results {
+		hits := 0
+		for _, file := range group.Files {
+			if excluded[file.Path] {
+				hits++
+			}
+		}
+		if hits < 2 {
+			newResults = append(newResults, group)
+			continue
+		}
+		var kept []FileInfo
+		for _, file := range group.Files {
+			if !excluded[file.Path] {
+				kept = append(kept, file)
+			}
+		}
+		if len(kept) > 1 {
+			group.Files = kept
+			newResults = append(newResults, group)
+		}
+	}
+	rm.results = newResults
+	rm.totalFiles = distinctFiles(newResults)
 }
 
 func (rm *ResultsManager) GetAll() ([]DuplicateGroup, int) {

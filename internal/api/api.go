@@ -264,7 +264,7 @@ func (s *Server) handleExcludeGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.resultsManager.RemoveFiles(paths)
+	s.resultsManager.ExcludeFiles(paths)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
