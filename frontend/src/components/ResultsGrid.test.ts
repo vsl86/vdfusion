@@ -243,3 +243,85 @@ describe('ResultsGrid.vue keyboard shortcuts', () => {
     wrapper.unmount();
   });
 });
+
+describe('ResultsGrid.vue overlapping groups', () => {
+  const file = (path: string) => ({ path, size: 1000, duration: 10, width: 1920, height: 1080, similarity: 95 });
+  // /a is in g1 and g3, /b in g1 and g2, /c in g2 and g3: three groups, four distinct files
+  const initial = {
+    items: [
+      { id: 'g1', files: [file('/a'), file('/b')] },
+      { id: 'g2', files: [file('/b'), file('/c')] },
+      { id: 'g3', files: [file('/c'), file('/d'), file('/a')] },
+    ],
+    total: 3,
+    total_files: 4,
+  };
+  const settle = async (wrapper: any) => {
+    for (let i = 0; i < 5; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+      await wrapper.vm.$nextTick();
+    }
+  };
+  const mountGrid = async () => {
+    const wrapper = mount(ResultsGrid, {
+      global: { provide: { showModal: vi.fn().mockResolvedValue(true) } },
+      props: { preview: false, scanning: false },
+    });
+    await settle(wrapper);
+    return wrapper;
+  };
+  const idsOf = (wrapper: any) => (wrapper.vm as any).results.map((g: any) => g.id);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(api.GetSettings).mockResolvedValue({
+      auto_fetch_thumbnails: false, thumbnails: 4, show_thumbnails: false, show_similarity: true, show_media_info: true,
+    } as any);
+    vi.mocked(api.DeleteFiles).mockResolvedValue(undefined as any);
+    vi.mocked(api.ExcludeGroup).mockResolvedValue(undefined as any);
+  });
+
+  it('reports the distinct file count from the server', async () => {
+    vi.mocked(api.GetResults).mockResolvedValue(initial as any);
+    const wrapper = await mountGrid();
+    expect((wrapper.vm as any).totalFiles).toBe(4);
+    expect((wrapper.vm as any).totalResults).toBe(3);
+  });
+
+  it('deleting one file removes it from every group that lists it and recounts', async () => {
+    vi.mocked(api.GetResults)
+      .mockResolvedValueOnce(initial as any)
+      // what the server holds after deleting /b: g1 and g2 fall below two files
+      .mockResolvedValue({ items: [], total: 1, total_files: 3 } as any);
+    const wrapper = await mountGrid();
+
+    await (wrapper.vm as any).deleteItem('/b');
+    await settle(wrapper);
+
+    expect(api.DeleteFiles).toHaveBeenCalledWith(['/b']);
+    expect(idsOf(wrapper)).toEqual(['g3']);
+    expect((wrapper.vm as any).results.some((g: any) => g.files.some((f: any) => f.path === '/b'))).toBe(false);
+    expect((wrapper.vm as any).totalFiles).toBe(3);
+    expect((wrapper.vm as any).totalResults).toBe(1);
+  });
+
+  it('"not a match" only changes groups that hold two of the excluded files', async () => {
+    vi.mocked(api.GetResults)
+      .mockResolvedValueOnce(initial as any)
+      .mockResolvedValue({ items: [], total: 2, total_files: 4 } as any);
+    const wrapper = await mountGrid();
+    (wrapper.vm as any).selectedItems = { '/a': true, '/b': true };
+
+    await (wrapper.vm as any).markNotMatch();
+    await settle(wrapper);
+
+    expect(api.ExcludeGroup).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(api.ExcludeGroup).mock.calls[0][1].sort()).toEqual(['/a', '/b']);
+    // g1 held both and is gone; g2 keeps /b and g3 keeps /a, because those matches are still valid
+    expect(idsOf(wrapper)).toEqual(['g2', 'g3']);
+    const paths = (id: string) => (wrapper.vm as any).results.find((g: any) => g.id === id).files.map((f: any) => f.path);
+    expect(paths('g2')).toContain('/b');
+    expect(paths('g3')).toContain('/a');
+    expect((wrapper.vm as any).totalFiles).toBe(4);
+  });
+});
