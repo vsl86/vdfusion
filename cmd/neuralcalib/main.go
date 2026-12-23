@@ -48,10 +48,15 @@ func main() {
 		gate      = flag.Float64("gate", 60, "neural pHash gate")
 		workers   = flag.Int("workers", runtime.NumCPU(), "comparison workers")
 		peak      = flag.Bool("peak", true, "use peak-frame verification")
+		filterDur = flag.Bool("filter-duration", false, "apply the duration clamp from Settings")
+		durMin    = flag.Float64("dur-min", 0, "minimum duration tolerance in seconds (with -filter-duration)")
+		durMax    = flag.Float64("dur-max", 0, "maximum duration tolerance in seconds (with -filter-duration)")
 		slack     = flag.Float64("slack", -1, "peak-frame cross-quality slack below the threshold (negative = default)")
 		capN      = flag.Int("cap", 0, "largest cluster to group (0 = engine default of 500)")
 		exportOut = flag.String("export-pairs", "", "write the pairs the comparison accepts (JSON) before a review session")
 		evalPairs = flag.String("eval", "", "score a pair export against the user's review: needs -pre and -post")
+		evalKnown = flag.Bool("eval-known", false, "evaluate on one database: blacklisted pairs are the negatives, -positives are the confirmed duplicates")
+		positives = flag.String("positives", "", "pair export (JSON) of confirmed duplicates, for -eval-known")
 		prePath   = flag.String("pre", "", "database before the review (all models' embeddings)")
 		postPath  = flag.String("post", "", "database after the review")
 		models    = flag.String("models", "clip-vit-b32,dinov2-vits14", "models to compare with -eval")
@@ -68,6 +73,15 @@ func main() {
 			fail("usage: neuralcalib -diff a.json b.json")
 		}
 		runDiff(flag.Arg(0), flag.Arg(1))
+		return
+	}
+	if *evalKnown {
+		if *dbPath == "" || *positives == "" {
+			fail("-eval-known needs -db and -positives")
+		}
+		if _, err := runEvalKnown(*dbPath, *positives, strings.Split(*models, ","), os.Stdout); err != nil {
+			fail(err.Error())
+		}
 		return
 	}
 	if *evalPairs != "" {
@@ -117,6 +131,9 @@ func main() {
 	cfg := config.Settings{
 		Percent:                   *percent,
 		PercentDurationDifference: *durDiff,
+		FilterByDuration:          *filterDur,
+		DurationDifferenceMinSec:  *durMin,
+		DurationDifferenceMaxSec:  *durMax,
 		NeuralPhashGate:           *gate,
 		Concurrency:               *workers,
 		NeuralBackendEnabled:      true,

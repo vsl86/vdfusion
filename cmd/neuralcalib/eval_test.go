@@ -270,3 +270,85 @@ func TestRunEvalNeedsBothKindsOfLabels(t *testing.T) {
 		t.Fatal("expected an error when there is nothing to compare")
 	}
 }
+
+// With the blacklist as the negatives and an export of confirmed duplicates as the positives,
+// a single database is enough.
+func TestRunEvalKnownUsesBlacklistAsNegatives(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "lib.db")
+	d, err := db.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	size := int64(2000)
+	store := func(path string, dino, clip [][]float32) string {
+		size++
+		if err := d.UpsertFile(path, size, 9, 60, 640, 480, []uint64{1}, "h264", 0, 25, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range []struct {
+			id string
+			e  [][]float32
+		}{{neural.ModelCLIPViTB32, clip}, {neural.ModelDINOv2Small, dino}} {
+			if err := d.SetNeuralModel(m.id); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.UpdateNeuralEmbeddings(path, neural.PackEmbeddings(m.e)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec, err := d.GetFileByPath(path)
+		if err != nil || rec == nil {
+			t.Fatalf("missing %s", path)
+		}
+		return rec.GetIdentifierHash()
+	}
+
+	var positives []pairRec
+	for i := 0; i < 3; i++ { // real duplicates: DINOv2 sees them, CLIP does not
+		base := timeline(r)
+		pa, pb := fmt.Sprintf("/lib/dup%d_a.mp4", i), fmt.Sprintf("/lib/dup%d_b.mp4", i)
+		ha := store(pa, base, timeline(r))
+		hb := store(pb, perturbTimeline(r, base), timeline(r))
+		positives = append(positives, pairRec{A: pa, B: pb, HA: ha, HB: hb})
+	}
+	for i := 0; i < 4; i++ { // blacklisted false matches: CLIP thinks they match
+		other := timeline(r)
+		ha := store(fmt.Sprintf("/lib/bad%d_a.mp4", i), timeline(r), other)
+		hb := store(fmt.Sprintf("/lib/bad%d_b.mp4", i), timeline(r), perturbTimeline(r, other))
+		if err := d.AddIgnoredGroup("not a match", []string{ha, hb}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.SetNeuralModel(neural.ModelDINOv2Small); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+
+	raw, _ := json.Marshal(positives)
+	posPath := filepath.Join(dir, "positives.json")
+	if err := os.WriteFile(posPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	metrics, err := runEvalKnown(dbPath, posPath, []string{neural.ModelCLIPViTB32, neural.ModelDINOv2Small}, &out)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "confirmed duplicates: 3 | known false matches (from the blacklist): 4") {
+		t.Errorf("wrong label counts:\n%s", out.String())
+	}
+	by := map[string]modelMetrics{}
+	for _, m := range metrics {
+		by[m.Model] = m
+	}
+	if m := by[neural.ModelDINOv2Small]; m.Positives != 3 || m.Negatives != 4 || !near(m.AUC, 1) {
+		t.Errorf("DINOv2 should separate perfectly, got %+v", m)
+	}
+	if m := by[neural.ModelCLIPViTB32]; !near(m.AUC, 0) {
+		t.Errorf("CLIP is inverted here, got %+v", m)
+	}
+}
