@@ -56,6 +56,10 @@ func main() {
 		exportOut = flag.String("export-pairs", "", "write the pairs the comparison accepts (JSON) before a review session")
 		evalPairs = flag.String("eval", "", "score a pair export against the user's review: needs -pre and -post")
 		evalKnown = flag.Bool("eval-known", false, "evaluate on one database: blacklisted pairs are the negatives, -positives are the confirmed duplicates")
+		importSub = flag.String("import-subset", "", "build a small database from a server-side extraction (JSON lines)")
+		blacklist = flag.String("blacklist", "", "blacklist groups (JSON) to recreate with -import-subset")
+		miniOut   = flag.String("mini-out", "", "database file to create with -import-subset")
+		describe  = flag.Bool("describe-blacklist", false, "show how each model scores the blacklisted (known false) pairs in -db")
 		positives = flag.String("positives", "", "pair export (JSON) of confirmed duplicates, for -eval-known")
 		prePath   = flag.String("pre", "", "database before the review (all models' embeddings)")
 		postPath  = flag.String("post", "", "database after the review")
@@ -73,6 +77,24 @@ func main() {
 			fail("usage: neuralcalib -diff a.json b.json")
 		}
 		runDiff(flag.Arg(0), flag.Arg(1))
+		return
+	}
+	if *importSub != "" {
+		if *miniOut == "" {
+			fail("-import-subset needs -mini-out")
+		}
+		if err := importSubset(*importSub, *blacklist, *miniOut, os.Stdout); err != nil {
+			fail(err.Error())
+		}
+		return
+	}
+	if *describe {
+		if *dbPath == "" {
+			fail("-describe-blacklist needs -db")
+		}
+		if err := describeBlacklist(*dbPath, strings.Split(*models, ","), os.Stdout); err != nil {
+			fail(err.Error())
+		}
 		return
 	}
 	if *evalKnown {
