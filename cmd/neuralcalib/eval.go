@@ -263,6 +263,32 @@ func compareModels(pre *db.Database, pairs []pairRec, labels []pairLabel, models
 			fmt.Fprintf(w, "  (%d labeled pairs had no %s embeddings and were left out)\n", mm.PairsWithoutEm, m)
 		}
 	}
+	// With only a handful of confirmed duplicates, a single AUC is coarse: show each pair.
+	var posIdx []int
+	for _, i := range common {
+		if labels[i] == positive {
+			posIdx = append(posIdx, i)
+		}
+	}
+	if len(posIdx) > 0 && len(posIdx) <= 20 {
+		fmt.Fprintln(w, "\nconfirmed duplicates, per pair (score, and the share of known-false pairs it outscores):")
+		for n, i := range posIdx {
+			fmt.Fprintf(w, "  pair %d:", n+1)
+			for mi, m := range models {
+				below, total := 0, 0
+				for _, j := range common {
+					if labels[j] == negative {
+						total++
+						if scores[mi][j] < scores[mi][i] {
+							below++
+						}
+					}
+				}
+				fmt.Fprintf(w, "  %s %.3f (beats %.1f%%)", m, scores[mi][i], 100*float64(below)/float64(max(total, 1)))
+			}
+			fmt.Fprintln(w)
+		}
+	}
 	fmt.Fprintln(w, "\nAUC: chance a real duplicate outscores a false match (1.0 = perfect, 0.5 = coin flip).")
 	fmt.Fprintln(w, "FPR@95%: share of false matches still accepted at a threshold that keeps 95% of real duplicates.")
 	return out
