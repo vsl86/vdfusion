@@ -483,6 +483,38 @@ func BenchmarkPHashSimilarity(b *testing.B) {
 	}
 }
 
+func BenchmarkNeuralSimilarity23(b *testing.B) {
+	e := NewComparisonEngine()
+	vecA := make([][]float32, 23)
+	vecB := make([][]float32, 23)
+	for i := range 23 {
+		vecA[i] = make([]float32, 384)
+		vecB[i] = make([]float32, 384)
+		vecA[i][0] = 1.0
+		vecB[i][0] = 0.9
+	}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		e.neuralSimilarity(vecA, vecB, peakCosine(0.96))
+	}
+}
+
+func BenchmarkPHashSimilarity23(b *testing.B) {
+	e := NewComparisonEngine()
+	recA := db.FileRecord{PHashV2s: make([]uint64, 23)}
+	recB := db.FileRecord{PHashV2s: make([]uint64, 23)}
+	for i := range 23 {
+		recA.PHashV2s[i] = uint64(i * 0x123456789abcdef0)
+		recB.PHashV2s[i] = uint64(i * 0x0fedcba987654321)
+	}
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		e.phashSimilarity(&recA, &recB)
+	}
+}
+
 func TestNeuralDimensionMismatch(t *testing.T) {
 	e := NewComparisonEngine()
 	vec512 := make([]float32, 512)

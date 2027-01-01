@@ -599,35 +599,20 @@ func (e *ComparisonEngine) phashSimilarity(a, b *db.FileRecord) float64 {
 	minFrames := min(n, m)
 	minOverlap := max(1, minFrames/2)
 
-	var matrix [16][16]float64
-	maxN := min(n, 16)
-	maxM := min(m, 16)
-	for i := 0; i < maxN; i++ {
-		for j := 0; j < maxM; j++ {
-			dist := phashHamming(a.PHashV2s[i], b.PHashV2s[j])
-			matrix[i][j] = 1.0 - (float64(dist) / 64.0)
-		}
-	}
-
 	best := 0.0
-	for offset := -n + 1; offset <= m-1; offset++ {
-		total := 0.0
-		count := 0
-		for li, sourceI := range leftOrder {
-			rj := li + offset
-			if rj < 0 || rj >= m {
-				continue
-			}
-			if sourceI < 16 && rightOrder[rj] < 16 {
-				total += matrix[sourceI][rightOrder[rj]]
-			} else {
-				dist := phashHamming(a.PHashV2s[sourceI], b.PHashV2s[rightOrder[rj]])
-				total += 1.0 - (float64(dist) / 64.0)
-			}
-			count++
-		}
+	startOffset := -(n - minOverlap)
+	endOffset := m - minOverlap
+	for offset := startOffset; offset <= endOffset; offset++ {
+		liStart := max(0, -offset)
+		liEnd := min(n, m-offset)
+		count := liEnd - liStart
 		if count < minOverlap {
 			continue
+		}
+		total := 0.0
+		for li := liStart; li < liEnd; li++ {
+			dist := phashHamming(a.PHashV2s[leftOrder[li]], b.PHashV2s[rightOrder[li+offset]])
+			total += 1.0 - (float64(dist) / 64.0)
 		}
 		avg := total / float64(count)
 		if avg > best {
@@ -664,49 +649,33 @@ func (e *ComparisonEngine) neuralSimilarity(a, b [][]float32, peakCos float64) (
 	minFrames := min(n, m)
 	minOverlap := max(1, minFrames/2)
 
-	var matrix [16][16]float64
-	maxN := min(n, 16)
-	maxM := min(m, 16)
-	for i := 0; i < maxN; i++ {
-		for j := 0; j < maxM; j++ {
-			matrix[i][j] = neural.CosineSimilarity(a[i], b[j])
-		}
-	}
-
 	bestAvg := -2.0
 	bestPeakCount := 0
 	bestMax := -2.0
 	bestOverlap := 0
 	found := false
 
-	for offset := -n + 1; offset <= m-1; offset++ {
+	startOffset := -(n - minOverlap)
+	endOffset := m - minOverlap
+	for offset := startOffset; offset <= endOffset; offset++ {
+		liStart := max(0, -offset)
+		liEnd := min(n, m-offset)
+		count := liEnd - liStart
+		if count < minOverlap {
+			continue
+		}
 		total := 0.0
-		count := 0
 		peakCount := 0
 		maxScore := -2.0
-
-		for li, sourceI := range leftOrder {
-			rj := li + offset
-			if rj < 0 || rj >= m {
-				continue
-			}
-			var sim float64
-			if sourceI < 16 && rightOrder[rj] < 16 {
-				sim = matrix[sourceI][rightOrder[rj]]
-			} else {
-				sim = neural.CosineSimilarity(a[sourceI], b[rightOrder[rj]])
-			}
+		for li := liStart; li < liEnd; li++ {
+			sim := neural.CosineSimilarity(a[leftOrder[li]], b[rightOrder[li+offset]])
 			total += sim
-			count++
 			if sim > maxScore {
 				maxScore = sim
 			}
 			if sim >= peakCos {
 				peakCount++
 			}
-		}
-		if count < minOverlap {
-			continue
 		}
 		avg := total / float64(count)
 		if avg > bestAvg || (avg == bestAvg && peakCount > bestPeakCount) {
