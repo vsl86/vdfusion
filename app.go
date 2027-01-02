@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -759,8 +764,6 @@ func (a *App) DownloadDependencies() error {
 	})
 }
 
-var AppVersion = "dev"
-
 func (a *App) GetDebugInfo() map[string]any {
 	instanceID := a.db.GetInstanceID()
 
@@ -774,7 +777,8 @@ func (a *App) GetDebugInfo() map[string]any {
 	return map[string]any{
 		"instance_id": instanceID,
 		"boot_id":     version.BootID,
-		"version":     AppVersion,
+		"version":     version.Version,
+		"commit":      version.Commit,
 		"os":          goruntime.GOOS,
 		"arch":        goruntime.GOARCH,
 		"go_version":  goruntime.Version(),
@@ -787,4 +791,58 @@ func (a *App) GetDebugInfo() map[string]any {
 			"duration_diff": cfg.PercentDurationDifference,
 		},
 	}
+}
+
+var (
+	remoteProxyMu sync.Mutex
+	remoteProxies = make(map[string]string)
+)
+
+// StartRemoteProxy starts (or reuses) a loopback HTTP/WebSocket reverse proxy to targetURL.
+// This lets macOS WKWebView talk to 127.0.0.1 even when macOS Local Network Privacy
+// blocks direct WKWebView XPC requests to LAN IPs.
+func (a *App) StartRemoteProxy(targetURL string) (string, error) {
+	targetURL = strings.TrimSpace(strings.TrimRight(targetURL, "/"))
+	if targetURL == "" {
+		return "", fmt.Errorf("empty target URL")
+	}
+	if !strings.HasPrefix(targetURL, "http://") && !strings.HasPrefix(targetURL, "https://") {
+		targetURL = "http://" + targetURL
+	}
+
+	parsed, err := url.Parse(targetURL)
+	if err != nil || parsed.Host == "" {
+		return "", fmt.Errorf("invalid target URL %q", targetURL)
+	}
+
+	remoteProxyMu.Lock()
+	defer remoteProxyMu.Unlock()
+
+	if existing, ok := remoteProxies[targetURL]; ok {
+		return existing, nil
+	}
+
+	proxy := httputil.NewSingleHostReverseProxy(parsed)
+	origDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		origDirector(req)
+		req.Host = parsed.Host
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("failed to bind loopback proxy: %w", err)
+	}
+
+	srv := &http.Server{Handler: proxy}
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Printf("StartRemoteProxy(%s) stopped: %v", targetURL, err)
+		}
+	}()
+
+	localBase := "http://" + ln.Addr().String()
+	remoteProxies[targetURL] = localBase
+	log.Printf("StartRemoteProxy: %s -> %s", localBase, targetURL)
+	return localBase, nil
 }

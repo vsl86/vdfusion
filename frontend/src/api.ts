@@ -55,6 +55,31 @@ function normalizeUrl(url: string) {
 }
 
 const apiBase = connConfig.mode === 'remote' ? normalizeUrl(connConfig.url) : "";
+const remoteProxyCache = new Map<string, Promise<string>>();
+const resolvedProxyBase = new Map<string, string>();
+
+async function resolveRemoteBase(targetUrl: string): Promise<string> {
+    if (!targetUrl || !isWailsApp || !window.go?.main?.App?.StartRemoteProxy) {
+        return targetUrl;
+    }
+    const existing = resolvedProxyBase.get(targetUrl);
+    if (existing) return existing;
+
+    let pending = remoteProxyCache.get(targetUrl);
+    if (!pending) {
+        pending = window.go.main.App.StartRemoteProxy(targetUrl)
+            .then((proxied: string) => {
+                resolvedProxyBase.set(targetUrl, proxied);
+                return proxied;
+            })
+            .catch((err: any) => {
+                remoteProxyCache.delete(targetUrl);
+                throw err;
+            });
+        remoteProxyCache.set(targetUrl, pending);
+    }
+    return pending;
+}
 
 const ACCESS_KEY_STORAGE = 'vdf_access_key';
 
@@ -82,10 +107,15 @@ function currentAccessKey(): string {
 }
 
 async function authedFetch(url: string, init: RequestInit = {}): Promise<Response> {
+    let targetUrl = url;
+    if (apiBase && targetUrl.startsWith(apiBase)) {
+        const effectiveBase = await resolveRemoteBase(apiBase);
+        targetUrl = effectiveBase + targetUrl.slice(apiBase.length);
+    }
     const send = (key: string) => {
         const headers = new Headers(init.headers);
         if (key) headers.set('Authorization', `Bearer ${key}`);
-        return fetch(url, { ...init, headers });
+        return fetch(targetUrl, { ...init, headers });
     };
     let res = await send(currentAccessKey());
     if (res.status === 401 && !isWails) {
@@ -134,7 +164,8 @@ export type KeyCheck = 'ok' | 'wrong' | 'blocked' | 'unreachable';
 
 export async function verifyAccessKey(key: string): Promise<KeyCheck> {
     try {
-        const res = await fetch(`${apiBase}/api/auth/verify`, { headers: { Authorization: `Bearer ${key.trim()}` } });
+        const effectiveBase = await resolveRemoteBase(apiBase);
+        const res = await fetch(`${effectiveBase}/api/auth/verify`, { headers: { Authorization: `Bearer ${key.trim()}` } });
         if (res.ok) return 'ok';
         if (res.status === 429) return 'blocked';
         return 'wrong';
@@ -190,7 +221,8 @@ async function generateLogId(type: string, data: any): Promise<string> {
 export function GetStreamUrl(path: string): string {
     const key = currentAccessKey();
     const keyParam = key ? `&key=${encodeURIComponent(key)}` : '';
-    return `${apiBase}/api/files/stream?path=${encodeURIComponent(path)}${keyParam}`;
+    const base = resolvedProxyBase.get(apiBase) || apiBase;
+    return `${base}/api/files/stream?path=${encodeURIComponent(path)}${keyParam}`;
 }
 
 async function saveLog(type: string, data: any) {
@@ -249,7 +281,7 @@ function getWsUrl(config: any) {
 if (!isWails) {
     let lastMsgTime = Date.now();
 
-    const connectWS = () => {
+    const connectWS = async () => {
         const wsUrl = getWsUrl(connConfig);
         if (!wsUrl || wsUrl === '/ws') return;
         if (gateVisible) {
@@ -257,6 +289,20 @@ if (!isWails) {
             if (reconnectTimer) clearTimeout(reconnectTimer);
             reconnectTimer = setTimeout(connectWS, 3000);
             return;
+        }
+        let effectiveWsUrl = wsUrl;
+        if (connConfig.mode === 'remote' && apiBase) {
+            try {
+                const effectiveBase = await resolveRemoteBase(apiBase);
+                const key = currentAccessKey();
+                const keyParam = key ? `?key=${encodeURIComponent(key)}` : '';
+                effectiveWsUrl = effectiveBase.replace(/^http/, 'ws') + '/ws' + keyParam;
+            } catch (e) {
+                console.error("Failed to start remote proxy for WS", e);
+                if (reconnectTimer) clearTimeout(reconnectTimer);
+                reconnectTimer = setTimeout(connectWS, 3000);
+                return;
+            }
         }
         try {
             if (ws) {
@@ -267,7 +313,7 @@ if (!isWails) {
                     ws.close();
                 } catch (_) {}
             }
-            ws = new WebSocket(wsUrl);
+            ws = new WebSocket(effectiveWsUrl);
             ws.onopen = () => {
                 lastMsgTime = Date.now();
             };
@@ -702,7 +748,10 @@ export async function DownloadDependencies(): Promise<void> {
 
 export async function GetDebugInfo(baseUrl?: string): Promise<any> {
     if (isWails && !baseUrl) return WailsApp.GetDebugInfo();
-    const base = baseUrl ? normalizeUrl(baseUrl) : apiBase;
+    let base = baseUrl ? normalizeUrl(baseUrl) : apiBase;
+    if (base) {
+        base = await resolveRemoteBase(base);
+    }
     return authedFetch(`${base}/api/debug`).then(r => r.json());
 }
 
